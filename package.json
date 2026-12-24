@@ -1,0 +1,51 @@
+{
+  "name": "acd-remote",
+  "version": "1.0.0",
+  "description": "acdRemote — 聚合 DSH / Antigravity / Codex 三端能力的桌面登录与 E2EE 中继宿主机客户端",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "bin": {
+    "acd-remote": "./src/cli.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node acd-remote.mjs",
+    "app": "node acd-remote.mjs --open",
+    "cli": "node src/cli.mjs",
+    "test": "node --test test/*.test.mjs",
+    "electron": "electron .",
+    "desktop:build:win": "electron-builder --win nsis portable",
+    "desktop:build:mac": "electron-builder --mac dmg zip",
+    "desktop:build:linux": "electron-builder --linux AppImage deb"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.quaybot.acdremote",
+    "productName": "acdRemote",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "acd-remote.mjs",
+      "electron/**/*",
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": ["nsis", "portable"]
+    },
+    "mac": {
+      "target": ["dmg", "zip"],
+      "category": "public.app-category.developer-tools"
+    },
+    "linux": {
+      "target": ["AppImage", "deb"],
+      "category": "Development"
+    }
+  }
+}

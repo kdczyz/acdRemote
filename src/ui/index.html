@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>acdRemote — 三端聚合中继控制台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- 登录 / 入驻视图 -->
+  <main id="auth-view" class="auth-shell" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+            <rect x="3" y="3" width="9" height="9" rx="2.5" fill="currentColor" opacity="0.95"/>
+            <rect x="16" y="3" width="9" height="9" rx="2.5" fill="currentColor" opacity="0.55"/>
+            <rect x="3" y="16" width="9" height="9" rx="2.5" fill="currentColor" opacity="0.55"/>
+            <rect x="16" y="16" width="9" height="9" rx="2.5" fill="#0F62FE"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="auth-title">acdRemote</h1>
+          <p class="auth-subtitle">统一承载 DSH、Antigravity 与 Codex 的本机 E2EE 中继节点</p>
+        </div>
+      </div>
+
+      <div class="tab-bar" role="tablist" aria-label="登录方式">
+        <button class="tab-btn active" data-auth-tab="login" type="button">邮箱登录</button>
+        <button class="tab-btn" data-auth-tab="register" type="button">注册账号</button>
+        <button class="tab-btn" data-auth-tab="cookie" type="button">Cookie</button>
+        <button class="tab-btn" data-auth-tab="manual" type="button">自建中转</button>
+      </div>
+
+      <div id="auth-error" class="inline-alert error" hidden></div>
+      <div id="auth-notice" class="inline-alert ok" hidden></div>
+
+      <form id="form-login" class="auth-form" autocomplete="on">
+        <label class="field">
+          <span>邮箱</span>
+          <input name="email" type="email" placeholder="you@example.com" required />
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input name="password" type="password" placeholder="输入 QuayRemote 账号密码" required />
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>设备名称</span>
+            <input name="deviceName" type="text" placeholder="例如：主力工作站" />
+          </label>
+          <label class="field">
+            <span>中继站点</span>
+            <input name="gatewayUrl" type="url" list="relay-presets" value="https://quaybot.cc.cd" />
+          </label>
+        </div>
+        <button class="btn primary full" type="submit">登录并启动中继</button>
+      </form>
+
+      <form id="form-register" class="auth-form" hidden>
+        <label class="field">
+          <span>邮箱</span>
+          <div class="input-action">
+            <input name="email" type="email" placeholder="you@example.com" required />
+            <button id="btn-send-code" class="btn ghost" type="button">发验证码</button>
+          </div>
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>验证码</span>
+            <input name="code" type="text" placeholder="6 位数字" required />
+          </label>
+          <label class="field">
+            <span>设备名称</span>
+            <input name="deviceName" type="text" placeholder="例如：我的电脑" />
+          </label>
+        </div>
+        <label class="field">
+          <span>设置密码</span>
+          <input name="password" type="password" placeholder="至少 9 位，包含字母与数字" required />
+        </label>
+        <label class="field">
+          <span>中继站点</span>
+          <input name="gatewayUrl" type="url" list="relay-presets" value="https://quaybot.cc.cd" />
+        </label>
+        <button class="btn primary full" type="submit">注册并启动中继</button>
+      </form>
+
+      <form id="form-cookie" class="auth-form" hidden>
+        <label class="field">
+          <span>会话 Cookie（GitHub 登录账号适用）</span>
+          <textarea name="cookie" rows="3" placeholder="dsh_hub_user=..." required></textarea>
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>设备名称</span>
+            <input name="deviceName" type="text" placeholder="例如：办公电脑" />
+          </label>
+          <label class="field">
+            <span>中继站点</span>
+            <input name="gatewayUrl" type="url" list="relay-presets" value="https://quaybot.cc.cd" />
+          </label>
+        </div>
+        <button class="btn primary full" type="submit">导入 Cookie 并启动</button>
+      </form>
+
+      <form id="form-manual" class="auth-form" hidden>
+        <label class="field">
+          <span>中转网关 URL</span>
+          <input name="gatewayUrl" type="url" placeholder="https://your-relay.workers.dev" required />
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Host ID</span>
+            <input name="hostId" type="text" placeholder="mypc/remote1" required />
+          </label>
+          <label class="field">
+            <span>设备名称</span>
+            <input name="deviceName" type="text" placeholder="我的自建节点" />
+          </label>
+        </div>
+        <label class="field">
+          <span>Agent Secret</span>
+          <input name="secret" type="password" placeholder="中转服务签发的密钥" required />
+        </label>
+        <label class="field">
+          <span>Ticket Secret（可选，用于免密账号票据）</span>
+          <input name="accountTicketSecret" type="password" placeholder="留空则使用连接密码或 PSK" />
+        </label>
+        <button class="btn primary full" type="submit">保存配置并启动</button>
+      </form>
+
+      <div class="auth-footer">
+        <button id="btn-skip-local" class="link-btn" type="button">暂不登录，先以纯局域网模式启动</button>
+        <span class="muted" id="auth-platform-info"></span>
+      </div>
+    </div>
+  </main>
+
+  <datalist id="relay-presets"></datalist>
+
+  <!-- 主工作台 -->
+  <div id="app-view" class="app-shell" hidden>
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark small" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="18" height="18" fill="none">
+            <rect x="3" y="3" width="9" height="9" rx="2.5" fill="currentColor" opacity="0.95"/>
+            <rect x="16" y="3" width="9" height="9" rx="2.5" fill="currentColor" opacity="0.55"/>
+            <rect x="3" y="16" width="9" height="9" rx="2.5" fill="currentColor" opacity="0.55"/>
+            <rect x="16" y="16" width="9" height="9" rx="2.5" fill="#0F62FE"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">acdRemote</div>
+          <div class="brand-tag">三端聚合节点</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="主导航">
+        <button class="nav-item active" data-page="overview" type="button">总览</button>
+        <button class="nav-item" data-page="settings" type="button">账号与中继</button>
+        <button class="nav-item" data-page="logs" type="button">日志与诊断</button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="account-chip">
+          <span id="side-dot" class="status-dot"></span>
+          <div class="account-meta">
+            <div id="side-device" class="account-title">未登录</div>
+            <div id="side-email" class="account-sub">纯本机模式</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <div id="toast" class="toast" hidden></div>
+
+      <!-- 总览页 -->
+      <section id="page-overview" class="page">
+        <header class="page-head">
+          <div>
+            <h2>运行总览</h2>
+            <p id="overview-subtitle" class="muted">正在读取宿主机状态…</p>
+          </div>
+          <div class="head-actions">
+            <button id="btn-refresh-probes" class="btn ghost" type="button">重新探测</button>
+            <button id="btn-toggle-relay" class="btn primary" type="button">启动中继</button>
+          </div>
+        </header>
+
+        <section class="panel hero-strip">
+          <div class="hero-main">
+            <div class="state-line">
+              <span id="hero-dot" class="status-dot large"></span>
+              <strong id="hero-state">已停止</strong>
+              <span id="hero-fp" class="pill mono">指纹 --</span>
+              <span class="pill subtle" id="hero-e2e-pill">E2EE 严格零知识</span>
+            </div>
+            <div class="hero-endpoints">
+              <div class="endpoint-item">
+                <span class="endpoint-label">设备 ID</span>
+                <code id="hero-host-id">未绑定</code>
+                <button class="copy-btn" data-copy-target="hero-host-id" type="button">复制</button>
+              </div>
+              <div class="endpoint-item">
+                <span class="endpoint-label">公网中继</span>
+                <code id="hero-public-url">--</code>
+                <button class="copy-btn" data-copy-target="hero-public-url" type="button">复制</button>
+              </div>
+              <div class="endpoint-item">
+                <span class="endpoint-label">局域网直连</span>
+                <code id="hero-lan-url">--</code>
+                <button class="copy-btn" data-copy-target="hero-lan-url" type="button">复制</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="agents-grid" aria-label="三端服务状态">
+          <article class="panel agent-card">
+            <div class="agent-top">
+              <div>
+                <h3 class="agent-name">DSH Web</h3>
+                <span class="agent-role">对话与虚拟屏</span>
+              </div>
+              <span id="badge-dsh" class="state-pill off">未运行</span>
+            </div>
+            <p id="detail-dsh" class="agent-detail">等待探测…</p>
+            <div class="agent-meta mono" id="meta-dsh">自动发现本地端口</div>
+          </article>
+
+          <article class="panel agent-card">
+            <div class="agent-top">
+              <div>
+                <h3 class="agent-name">Antigravity</h3>
+                <span class="agent-role">Desktop Hub / ConnectRPC</span>
+              </div>
+              <span id="badge-agy" class="state-pill off">未运行</span>
+            </div>
+            <p id="detail-agy" class="agent-detail">等待探测…</p>
+            <div class="agent-meta mono" id="meta-agy">CSRF 仅本机注入</div>
+          </article>
+
+          <article class="panel agent-card">
+            <div class="agent-top">
+              <div>
+                <h3 class="agent-name">Codex</h3>
+                <span class="agent-role">app-server 共享守护进程</span>
+              </div>
+              <span id="badge-codex" class="state-pill off">未运行</span>
+            </div>
+            <p id="detail-codex" class="agent-detail">等待探测…</p>
+            <div class="agent-meta mono" id="meta-codex">复用现有会话不重启</div>
+          </article>
+        </section>
+
+        <section class="panel lanes-panel">
+          <div class="panel-title-row">
+            <h3>中继泳道</h3>
+            <span class="muted" id="lanes-summary">故障转移 0 次 · 重连 0 次</span>
+          </div>
+          <div class="lanes-grid">
+            <div class="lane-box">
+              <div class="lane-name">rt</div>
+              <div class="lane-desc">对话 / 实时流 / RPC</div>
+              <span id="lane-rt" class="state-pill off">stopped</span>
+            </div>
+            <div class="lane-box">
+              <div class="lane-name">bulk</div>
+              <div class="lane-desc">文件预览 / 附件上传</div>
+              <span id="lane-bulk" class="state-pill off">stopped</span>
+            </div>
+            <div class="lane-box">
+              <div class="lane-name">media</div>
+              <div class="lane-desc">虚拟屏 / 高频帧流</div>
+              <span id="lane-media" class="state-pill off">stopped</span>
+            </div>
+            <div class="lane-box">
+              <div class="lane-name">LAN</div>
+              <div class="lane-desc">同 Wi-Fi 点对点直连</div>
+              <span id="lane-lan" class="state-pill off">关闭</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel connect-guide">
+          <div class="panel-title-row">
+            <h3>手机端接入</h3>
+            <span class="pill subtle">文件访问：本机 OS 用户可读目录</span>
+          </div>
+          <ol class="steps-list">
+            <li>打开手机端 Quay App，登录同一 QuayRemote 账号。</li>
+            <li>添加 DSH / Antigravity / Codex 设备时选择「QuayRemote 网关」，直接点选 <strong id="guide-device-name">当前设备</strong>。</li>
+            <li>同局域网自动优先直连，切换蜂窝网络自动经多中继 E2EE 通道保持在线。</li>
+          </ol>
+        </section>
+      </section>
+
+      <!-- 账号与中继页 -->
+      <section id="page-settings" class="page" hidden>
+        <header class="page-head">
+          <div>
+            <h2>账号与中继设置</h2>
+            <p class="muted">管理设备归属、监听端口、局域网直连与零知识连接密码</p>
+          </div>
+          <button id="btn-logout" class="btn danger" type="button">退出账号</button>
+        </header>
+
+        <section class="panel">
+          <h3>当前账号与节点</h3>
+          <div class="kv-grid">
+            <div class="kv"><span class="k">账号</span><span class="v" id="set-email">--</span></div>
+            <div class="kv"><span class="k">设备名称</span><span class="v" id="set-device-name">--</span></div>
+            <div class="kv"><span class="k">Host ID</span><span class="v mono" id="set-host-id">--</span></div>
+            <div class="kv"><span class="k">中继站点</span><span class="v mono" id="set-gateway-url">--</span></div>
+            <div class="kv"><span class="k">数据目录</span><span class="v mono" id="set-home-dir">--</span></div>
+            <div class="kv"><span class="k">运行环境</span><span class="v mono" id="set-runtime-env">--</span></div>
+          </div>
+          <div class="inline-actions">
+            <button id="btn-open-login-switch" class="btn ghost" type="button">切换或重新登录账号</button>
+          </div>
+        </section>
+
+        <form id="form-settings" class="panel">
+          <h3>网络与安全策略</h3>
+          <div class="field-row">
+            <label class="field">
+              <span>本地 E2EE 代理端口</span>
+              <input name="localPort" type="number" min="0" max="65535" />
+            </label>
+            <label class="field">
+              <span>局域网直连端口（0 为自动）</span>
+              <input name="lanPort" type="number" min="0" max="65535" />
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field">
+              <span>DSH 固定端口（可选，0 为自动探测）</span>
+              <input name="dshPort" type="number" min="0" max="65535" />
+            </label>
+            <label class="field">
+              <span>DSH 日志路径（可选）</span>
+              <input name="dshLog" type="text" placeholder="留空自动搜索常见日志位置" />
+            </label>
+          </div>
+          <div class="toggle-list">
+            <label class="toggle"><input name="lanDirect" type="checkbox" /> <span>启用局域网 E2EE 直连与端点上报</span></label>
+            <label class="toggle"><input name="e2eStrict" type="checkbox" /> <span>严格零知识模式（拒绝一切明文业务请求）</span></label>
+            <label class="toggle"><input name="autoStartRelay" type="checkbox" /> <span>打开 acdRemote 时自动启动中继</span></label>
+          </div>
+          <div class="inline-actions">
+            <button class="btn primary" type="submit">保存并重启中继</button>
+          </div>
+        </form>
+
+        <form id="form-connect-password" class="panel">
+          <div class="panel-title-row">
+            <h3>零知识连接密码（手动局域网直连）</h3>
+            <span id="pw-status-pill" class="state-pill off">未设置</span>
+          </div>
+          <p class="muted">设置后仅保存 PBKDF2 校验值（明文绝不落盘），可在手机未登录账号时通过局域网 IP + 密码加密接入。</p>
+          <div class="input-action">
+            <input name="password" type="password" placeholder="至少 6 位连接密码" />
+            <button class="btn primary" type="submit">设置密码</button>
+            <button id="btn-clear-password" class="btn ghost" type="button">清除</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 日志与诊断页 -->
+      <section id="page-logs" class="page" hidden>
+        <header class="page-head">
+          <div>
+            <h2>日志与全链路诊断</h2>
+            <p class="muted">检查三端服务可用性与中继泳道状态</p>
+          </div>
+          <button id="btn-run-diag" class="btn primary" type="button">运行四项自检</button>
+        </header>
+
+        <section class="panel">
+          <div class="panel-title-row">
+            <h3>自检结果</h3>
+            <span id="diag-time" class="muted">尚未运行</span>
+          </div>
+          <div id="diag-list" class="diag-list">
+            <p class="muted">点击右上角「运行四项自检」检查 DSH、Antigravity、Codex 与中继连通性。</p>
+          </div>
+        </section>
+
+        <section class="panel log-panel">
+          <div class="panel-title-row">
+            <h3>实时日志</h3>
+            <div class="log-controls">
+              <select id="log-filter" aria-label="日志级别过滤">
+                <option value="all">全部级别</option>
+                <option value="warn">警告及以上</option>
+                <option value="error">仅错误</option>
+              </select>
+              <button id="btn-copy-logs" class="btn ghost" type="button">复制</button>
+              <button id="btn-clear-logs" class="btn ghost" type="button">清空</button>
+            </div>
+          </div>
+          <pre id="log-output" class="log-output mono"></pre>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
