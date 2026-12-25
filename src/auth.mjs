@@ -412,6 +412,8 @@ async function openGitHubCallbackServer({ nonce, timeoutMs, signal }) {
     resolveTicket = resolve
     rejectTicket = reject
   })
+  // 防止在等待 start 请求或拉起浏览器前被取消/超时时触发 unhandledRejection。
+  ticketPromise.catch(() => {})
 
   const cleanup = () => {
     if (timer) clearTimeout(timer)
@@ -780,6 +782,7 @@ export async function loginWithGitHub({
       throw new Error(body?.message || `GitHub 登录暂不可用（HTTP ${startResponse.status}）`)
     }
 
+    if (signal?.aborted) throw new Error('GitHub 登录已取消')
     await opener(authUrl)
     browserOpened = true
     const ticket = await callback.ticketPromise
