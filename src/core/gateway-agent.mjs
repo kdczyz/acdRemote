@@ -154,6 +154,8 @@ export function createGatewayAgent({
   localHost = '127.0.0.1',
   localPort = 44691,
   e2eStrict = false,
+  agentType = '',
+  capabilities = [],
   lanes = ['rt', 'media', 'bulk'],
   lanDirect = process.env.DSH_REMOTE_LAN_DIRECT !== '0',
   lanPort = Number(process.env.DSH_REMOTE_LAN_PORT || 0),
@@ -170,6 +172,10 @@ export function createGatewayAgent({
   }
 
   const laneNames = Array.isArray(lanes) && lanes.length > 0 ? [...new Set(lanes)] : ['rt', 'media', 'bulk']
+  const cleanAgentType = String(agentType || '').trim().toLowerCase()
+  const cleanCapabilities = Array.isArray(capabilities)
+    ? [...new Set(capabilities.map((c) => String(c || '').trim()).filter(Boolean))]
+    : []
   const configuredGatewayUrl = String(gatewayUrl).trim().replace(/\/+$/u, '')
   const resolvedCandidateUrls = Array.isArray(candidateUrls) && candidateUrls.length > 0
     ? [...new Set(candidateUrls.map((u) => String(u || '').trim().replace(/\/+$/u, '')).filter(Boolean))]
@@ -398,6 +404,7 @@ export function createGatewayAgent({
     writeJsonAtomicSync(statusPath, {
       pid: process.pid,
       hostId,
+      ...(cleanAgentType ? { agentType: cleanAgentType } : {}),
       gatewayUrl: activeGatewayUrl,
       configuredGatewayUrl,
       wssUrl,
@@ -832,6 +839,8 @@ export function createGatewayAgent({
         'X-Agent-Proto': '2',
         'X-Agent-E2E': currentE2eStrict ? 'strict' : 'optional',
         'X-Agent-Lane': lane.name,
+        ...(cleanAgentType ? { 'X-Agent-Type': cleanAgentType } : {}),
+        ...(cleanCapabilities.length > 0 ? { 'X-Agent-Capabilities': cleanCapabilities.join(',') } : {}),
       }
       const ws = await connectWebSocket(attemptWssUrl, {
         headers,

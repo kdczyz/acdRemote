@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>acdRemote — 三端聚合中继控制台</title>
+  <title>acdRemote — 四端聚合中继控制台</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -21,9 +21,31 @@
         </div>
         <div>
           <h1 class="auth-title">acdRemote</h1>
-          <p class="auth-subtitle">统一承载 DSH、Antigravity 与 Codex 的本机 E2EE 中继节点</p>
+          <p class="auth-subtitle">登录账号后按本机在线的 DSH / Antigravity / Codex / Hermes 自动分配独立 remote 节点</p>
         </div>
       </div>
+
+      <section id="desktop-onboarding" class="desktop-onboarding" hidden aria-label="macOS 客户端首次启动">
+        <div class="panel-title-row">
+          <h3>macOS 客户端已就绪</h3>
+          <span id="onboarding-storage-pill" class="state-pill off">正在检查</span>
+        </div>
+        <p class="muted">这是首次启动的简短说明。完成登录后，关闭窗口不会停止中继，acdRemote 会继续驻留在菜单栏。</p>
+        <ul class="onboarding-points">
+          <li>设备密钥由 macOS 钥匙串加密保护，不在数据目录保存明文。</li>
+          <li>关闭窗口只隐藏界面；从菜单栏图标双击可重新打开，右键可启动/停止中继。</li>
+          <li>首次使用局域网/中继时，macOS 可能询问“本地网络”权限，请选择允许。</li>
+        </ul>
+        <label class="toggle onboarding-toggle">
+          <input id="onboarding-login-item" type="checkbox" checked />
+          <span>登录 macOS 时在后台自动启动（推荐）</span>
+        </label>
+        <div class="inline-actions">
+          <button id="btn-onboarding-complete" class="btn primary" type="button">继续使用</button>
+          <button id="btn-onboarding-login-items" class="btn ghost" type="button">查看系统登录项</button>
+        </div>
+        <div id="onboarding-migration-note" class="inline-alert ok" hidden></div>
+      </section>
 
       <div class="tab-bar" role="tablist" aria-label="登录方式">
         <button class="tab-btn active" data-auth-tab="login" type="button">邮箱登录</button>
@@ -36,6 +58,19 @@
       <div id="auth-notice" class="inline-alert ok" hidden></div>
 
       <form id="form-login" class="auth-form" autocomplete="on">
+        <button id="btn-github-login" class="btn github full" type="button">
+          <svg class="github-mark" viewBox="0 0 16 16" width="17" height="17" aria-hidden="true">
+            <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+          </svg>
+          <span id="github-login-label">使用 GitHub 登录</span>
+        </button>
+        <div id="github-login-status" class="github-login-status" hidden>
+          <span class="github-spinner" aria-hidden="true"></span>
+          <span>已在系统浏览器打开授权页面，完成后会自动返回。</span>
+          <button id="btn-github-cancel" class="link-btn" type="button">取消</button>
+        </div>
+        <p class="muted github-login-hint">GitHub 登录会在系统浏览器中完成；首次授权会自动创建或关联账号，设备名称与中继站点取下方填写值。</p>
+        <div class="auth-divider"><span>或使用邮箱密码登录</span></div>
         <label class="field">
           <span>邮箱</span>
           <input name="email" type="email" placeholder="you@example.com" required />
@@ -54,7 +89,7 @@
             <input name="gatewayUrl" type="url" list="relay-presets" value="https://quaybot.cc.cd" />
           </label>
         </div>
-        <button class="btn primary full" type="submit">登录并启动中继</button>
+        <button class="btn primary full" type="submit">登录账号（按在线 Agent 分配）</button>
       </form>
 
       <form id="form-register" class="auth-form" hidden>
@@ -83,7 +118,7 @@
           <span>中继站点</span>
           <input name="gatewayUrl" type="url" list="relay-presets" value="https://quaybot.cc.cd" />
         </label>
-        <button class="btn primary full" type="submit">注册并启动中继</button>
+        <button class="btn primary full" type="submit">注册账号（按在线 Agent 分配）</button>
       </form>
 
       <form id="form-cookie" class="auth-form" hidden>
@@ -101,7 +136,7 @@
             <input name="gatewayUrl" type="url" list="relay-presets" value="https://quaybot.cc.cd" />
           </label>
         </div>
-        <button class="btn primary full" type="submit">导入 Cookie 并启动</button>
+        <button class="btn primary full" type="submit">导入 Cookie 并登录</button>
       </form>
 
       <form id="form-manual" class="auth-form" hidden>
@@ -153,7 +188,7 @@
         </div>
         <div>
           <div class="brand-name">acdRemote</div>
-          <div class="brand-tag">三端聚合节点</div>
+          <div class="brand-tag">四端聚合节点</div>
         </div>
       </div>
 
@@ -200,12 +235,12 @@
             </div>
             <div class="hero-endpoints">
               <div class="endpoint-item">
-                <span class="endpoint-label">设备 ID</span>
+                <span class="endpoint-label" id="hero-host-label">节点分配</span>
                 <code id="hero-host-id">未绑定</code>
                 <button class="copy-btn" data-copy-target="hero-host-id" type="button">复制</button>
               </div>
               <div class="endpoint-item">
-                <span class="endpoint-label">公网中继</span>
+                <span class="endpoint-label">公网入口</span>
                 <code id="hero-public-url">--</code>
                 <button class="copy-btn" data-copy-target="hero-public-url" type="button">复制</button>
               </div>
@@ -218,7 +253,7 @@
           </div>
         </section>
 
-        <section class="agents-grid" aria-label="三端服务状态">
+        <section class="agents-grid" aria-label="本机服务状态">
           <article class="panel agent-card">
             <div class="agent-top">
               <div>
@@ -228,6 +263,7 @@
               <span id="badge-dsh" class="state-pill off">未运行</span>
             </div>
             <p id="detail-dsh" class="agent-detail">等待探测…</p>
+            <div class="agent-remote" id="remote-dsh"></div>
             <div class="agent-meta mono" id="meta-dsh">自动发现本地端口</div>
           </article>
 
@@ -240,6 +276,7 @@
               <span id="badge-agy" class="state-pill off">未运行</span>
             </div>
             <p id="detail-agy" class="agent-detail">等待探测…</p>
+            <div class="agent-remote" id="remote-antigravity"></div>
             <div class="agent-meta mono" id="meta-agy">CSRF 仅本机注入</div>
           </article>
 
@@ -252,7 +289,51 @@
               <span id="badge-codex" class="state-pill off">未运行</span>
             </div>
             <p id="detail-codex" class="agent-detail">等待探测…</p>
+            <div class="agent-remote" id="remote-codex"></div>
             <div class="agent-meta mono" id="meta-codex">复用现有会话不重启</div>
+          </article>
+
+          <article class="panel agent-card">
+            <div class="agent-top">
+              <div>
+                <h3 class="agent-name">Hermes</h3>
+                <span class="agent-role">Gateway / 账号密码认证</span>
+              </div>
+              <span id="badge-hermes" class="state-pill off">未运行</span>
+            </div>
+            <p id="detail-hermes" class="agent-detail">等待探测…</p>
+            <div class="agent-remote" id="remote-hermes"></div>
+            <div class="agent-meta mono" id="meta-hermes">E2EE + Hermes 账号密码校验</div>
+          </article>
+
+          <article class="panel agent-card">
+            <div class="agent-top">
+              <div>
+                <h3 class="agent-name">BotScreen 虚拟屏</h3>
+                <span class="agent-role">内置虚拟机桌面</span>
+              </div>
+              <span id="badge-vs" class="state-pill off">待启动</span>
+            </div>
+            <p id="detail-vs" class="agent-detail">首次打开虚拟屏时自动启动内置 BotScreen。</p>
+            <div class="agent-meta mono" id="meta-vs">127.0.0.1:6200 · /gw/*</div>
+            <div class="agent-vs-actions">
+              <button id="btn-vs-start" class="btn ghost" type="button">启动虚拟屏</button>
+            </div>
+          </article>
+
+          <article class="panel agent-card">
+            <div class="agent-top">
+              <div>
+                <h3 class="agent-name">主屏幕共享</h3>
+                <span class="agent-role">物理屏 · 三端原生采集</span>
+              </div>
+              <span id="badge-host" class="state-pill off">未开启</span>
+            </div>
+            <p id="detail-host" class="agent-detail">默认关闭。开启后已配对设备可查看本机屏幕并回传输入。</p>
+            <div class="agent-meta mono" id="meta-host">macOS ScreenCaptureKit / Windows DXGI / Linux X11</div>
+            <div class="agent-vs-actions">
+              <button id="btn-host-toggle" class="btn ghost" type="button">开启主屏幕</button>
+            </div>
           </article>
         </section>
 
@@ -292,8 +373,9 @@
           </div>
           <ol class="steps-list">
             <li>打开手机端 Quay App，登录同一 QuayRemote 账号。</li>
-            <li>添加 DSH / Antigravity / Codex 设备时选择「QuayRemote 网关」，直接点选 <strong id="guide-device-name">当前设备</strong>。</li>
-            <li>同局域网自动优先直连，切换蜂窝网络自动经多中继 E2EE 通道保持在线。</li>
+            <li>本机每启动一个 Agent（DSH / Antigravity / Codex / Hermes），都会在账号下独立分配并维护一个专属 <code class="mono">remoteN</code> 节点（<strong id="guide-device-name">当前设备</strong>）。</li>
+            <li>在手机端添加设备时选择「QuayRemote 网关」，直接点选对应 Agent 的节点即可；Agent 离线时节点会保留，重连自动复用。</li>
+            <li>接入 Hermes 时，手机端 Quay 在 E2EE 端到端加密通道内依旧采用 Hermes 的账号密码完成身份验证。</li>
           </ol>
         </section>
       </section>
@@ -313,14 +395,48 @@
           <div class="kv-grid">
             <div class="kv"><span class="k">账号</span><span class="v" id="set-email">--</span></div>
             <div class="kv"><span class="k">设备名称</span><span class="v" id="set-device-name">--</span></div>
-            <div class="kv"><span class="k">Host ID</span><span class="v mono" id="set-host-id">--</span></div>
+            <div class="kv"><span class="k">分配模式</span><span class="v mono" id="set-host-id">--</span></div>
             <div class="kv"><span class="k">中继站点</span><span class="v mono" id="set-gateway-url">--</span></div>
             <div class="kv"><span class="k">数据目录</span><span class="v mono" id="set-home-dir">--</span></div>
             <div class="kv"><span class="k">运行环境</span><span class="v mono" id="set-runtime-env">--</span></div>
           </div>
           <div class="inline-actions">
             <button id="btn-open-login-switch" class="btn ghost" type="button">切换或重新登录账号</button>
+            <button id="btn-sync-hosts" class="btn ghost" type="button">同步远端节点列表</button>
           </div>
+        </section>
+
+        <section class="panel" id="agent-remotes-panel">
+          <div class="panel-title-row">
+            <h3>按 Agent 分配的 Remote 节点</h3>
+            <span class="muted" id="agent-remotes-summary">登录账号后，在线 Agent 将自动分配独立 remote</span>
+          </div>
+          <div id="agent-remotes-list" class="diag-list">
+            <p class="muted">暂无已分配节点</p>
+          </div>
+          <div id="server-hosts-note" class="muted" hidden></div>
+        </section>
+
+        <section id="desktop-panel" class="panel" hidden>
+          <div class="panel-title-row">
+            <h3>macOS 客户端</h3>
+            <span id="desktop-storage-pill" class="state-pill off">正在检查</span>
+          </div>
+          <p class="muted">中继会在菜单栏后台运行；账号凭据的加密密钥保存在系统钥匙串中。</p>
+          <div class="kv-grid">
+            <div class="kv"><span class="k">客户端版本</span><span class="v mono" id="desktop-version">--</span></div>
+            <div class="kv"><span class="k">安全存储</span><span class="v" id="desktop-storage-backend">--</span></div>
+            <div class="kv"><span class="k">旧版数据迁移</span><span class="v" id="desktop-migration-state">--</span></div>
+            <div class="kv"><span class="k">登录项</span><span class="v" id="desktop-login-item-state">--</span></div>
+          </div>
+          <div class="toggle-list">
+            <label class="toggle"><input id="chk-open-at-login" type="checkbox" /> <span>登录 macOS 时自动启动 acdRemote</span></label>
+          </div>
+          <div class="inline-actions">
+            <button id="btn-desktop-open-data" class="btn ghost" type="button">打开数据目录</button>
+            <button id="btn-desktop-open-login-items" class="btn ghost" type="button">系统登录项设置</button>
+          </div>
+          <div id="desktop-migration-note" class="inline-alert ok" hidden></div>
         </section>
 
         <form id="form-settings" class="panel">
@@ -345,6 +461,16 @@
               <input name="dshLog" type="text" placeholder="留空自动搜索常见日志位置" />
             </label>
           </div>
+          <div class="field-row">
+            <label class="field">
+              <span>Hermes 固定端口（可选，0 为自动发现控制套接字）</span>
+              <input name="hermesPort" type="number" min="0" max="65535" />
+            </label>
+            <label class="field">
+              <span>Hermes 数据目录（可选，默认 ~/.hermes）</span>
+              <input name="hermesHome" type="text" placeholder="留空默认 ~/.hermes" />
+            </label>
+          </div>
           <div class="toggle-list">
             <label class="toggle"><input name="lanDirect" type="checkbox" /> <span>启用局域网 E2EE 直连与端点上报</span></label>
             <label class="toggle"><input name="e2eStrict" type="checkbox" /> <span>严格零知识模式（拒绝一切明文业务请求）</span></label>
@@ -352,6 +478,27 @@
           </div>
           <div class="inline-actions">
             <button class="btn primary" type="submit">保存并重启中继</button>
+          </div>
+        </form>
+
+        <form id="form-hermes-auth" class="panel">
+          <div class="panel-title-row">
+            <h3>Hermes 账号密码认证（手机端 Quay 登录校验）</h3>
+            <span id="hermes-auth-pill" class="state-pill off">未配置</span>
+          </div>
+          <p class="muted">手机端 Quay 经 E2EE 中继连接 Hermes 时，强制校验此 Hermes 账号密码（scrypt 哈希写入 config.yaml 的 dashboard.basic_auth，与 hermes webapp password 互通，明文不落盘）。</p>
+          <div class="field-row">
+            <label class="field">
+              <span>Hermes 用户名</span>
+              <input name="username" type="text" placeholder="例如：admin" required />
+            </label>
+            <label class="field">
+              <span>Hermes 密码</span>
+              <input name="password" type="password" placeholder="输入新的 Hermes 登录密码" required />
+            </label>
+          </div>
+          <div class="inline-actions">
+            <button class="btn primary" type="submit">保存 Hermes 账号密码</button>
           </div>
         </form>
 
@@ -374,9 +521,9 @@
         <header class="page-head">
           <div>
             <h2>日志与全链路诊断</h2>
-            <p class="muted">检查三端服务可用性与中继泳道状态</p>
+            <p class="muted">检查四端服务可用性、Hermes 账号密码配置与中继泳道状态</p>
           </div>
-          <button id="btn-run-diag" class="btn primary" type="button">运行四项自检</button>
+          <button id="btn-run-diag" class="btn primary" type="button">运行五项自检</button>
         </header>
 
         <section class="panel">
@@ -385,7 +532,7 @@
             <span id="diag-time" class="muted">尚未运行</span>
           </div>
           <div id="diag-list" class="diag-list">
-            <p class="muted">点击右上角「运行四项自检」检查 DSH、Antigravity、Codex 与中继连通性。</p>
+            <p class="muted">点击右上角「运行五项自检」检查 DSH、Antigravity、Codex、Hermes 与中继连通性。</p>
           </div>
         </section>
 

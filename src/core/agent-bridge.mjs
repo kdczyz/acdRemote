@@ -24,18 +24,22 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import {
   createReadStream,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { FrameParser, OPCODE, acceptKey, encodeFrame } from './ws.mjs'
+import { getHostSystemInfo } from './host-system.mjs'
+import { createHermesBridge } from './hermes-bridge.mjs'
 
 export const AGENT_PREFIX = '/__agent'
 export const REMOTE_LS_WORKSPACE_ID = 'agy-hub-ssh'
@@ -109,6 +113,8 @@ function listWindowsDrives() {
   return drives
 }
 
+const execFileAsync = promisify(execFile)
+
 function isPidAlive(pid) {
   const n = Number(pid)
   if (!Number.isInteger(n) || n <= 0) return false
@@ -118,6 +124,130 @@ function isPidAlive(pid) {
   } catch (err) {
     // Windows/POSIX 下权限不足 EPERM 代表进程仍在运行
     return err?.code === 'EPERM'
+  }
+}
+
+function readPidFile(filePath) {
+  try {
+    if (!existsSync(filePath)) return 0
+    const raw = readFileSync(filePath, 'utf8').trim()
+    if (!raw) return 0
+    if (/^\d+$/.test(raw)) return Number(raw)
+    const parsed = JSON.parse(raw)
+    const pid = Number(parsed?.pid || 0)
+    return Number.isInteger(pid) && pid > 0 ? pid : 0
+  } catch {
+    return 0
+  }
+}
+
+function probeUnixSocketConnectable(socketPath, timeoutMs = 400) {
+  return new Promise((resolve) => {
+    let settled = false
+    const sock = net.connect({ path: socketPath })
+    const done = (ok) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { sock.destroy() } catch {}
+      resolve(ok)
+    }
+    const timer = setTimeout(() => done(false), timeoutMs)
+    sock.once('connect', () => done(true))
+    sock.once('error', () => done(false))
+  })
+}
+
+function candidateCodexUserDataDirs(homeDir, platform) {
+  if (platform === 'darwin') {
+    return [
+      path.join(homeDir, 'Library', 'Application Support', 'Codex'),
+      path.join(homeDir, 'Library', 'Application Support', 'Codex (Beta)'),
+    ]
+  }
+  if (platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming')
+    return [
+      path.join(appData, 'Codex'),
+      path.join(appData, 'Codex (Beta)'),
+    ]
+  }
+  const configHome = process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config')
+  return [
+    path.join(configHome, 'Codex'),
+    path.join(configHome, 'Codex (Beta)'),
+  ]
+}
+
+function hasAliveCodexSingletonLock(homeDir, platform) {
+  if (platform === 'win32') return false
+  for (const dir of candidateCodexUserDataDirs(homeDir, platform)) {
+    const lockPath = path.join(dir, 'SingletonLock')
+    try {
+      const target = readlinkSync(lockPath)
+      const match = /-(\d+)$/.exec(target)
+      if (match && isPidAlive(Number(match[1]))) return true
+    } catch {}
+  }
+  return false
+}
+
+export function parseCodexProcessTable(stdout, platform = process.platform) {
+  const text = String(stdout || '')
+  let desktopRunning = false
+  let daemonRunning = false
+  if (!text.trim()) return { desktopRunning, daemonRunning }
+
+  if (platform === 'win32') {
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (!line) continue
+      const match = /^"([^"]+)"/.exec(line)
+      const imageName = (match ? match[1] : line.split(',')[0] || '').trim().toLowerCase()
+      if (imageName === 'codex.exe' || imageName === 'chatgpt.exe') {
+        desktopRunning = true
+      } else if (imageName === 'codex-cli.exe') {
+        daemonRunning = true
+      }
+    }
+    return { desktopRunning, daemonRunning }
+  }
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    // 排除浏览器扩展 host、Electron 辅助进程与临时探测命令自身
+    if (/ChatGPT for Chrome|extension-host|--type=|app-server\s+(?:proxy|daemon\s+(?:status|version|start|stop|restart))/i.test(line)) {
+      continue
+    }
+    if (/(?:\/(?:ChatGPT|Codex)\.app\/Contents\/MacOS\/(?:ChatGPT|Codex))(?:\s|$)/i.test(line)) {
+      desktopRunning = true
+      continue
+    }
+    if (/(?:^|\s|\/)codex(?:\s+-\S+(?:\s+\S+)?)*\s+app-server(?:\s|$)/i.test(line)) {
+      daemonRunning = true
+    }
+  }
+  return { desktopRunning, daemonRunning }
+}
+
+async function detectRunningCodexProcesses(platform) {
+  try {
+    if (platform === 'win32') {
+      const { stdout } = await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], {
+        timeout: 1_500,
+        windowsHide: true,
+        maxBuffer: 2 * 1024 * 1024,
+      })
+      return parseCodexProcessTable(stdout, platform)
+    }
+    const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,comm=,args='], {
+      timeout: 1_500,
+      maxBuffer: 2 * 1024 * 1024,
+    })
+    return parseCodexProcessTable(stdout, platform)
+  } catch {
+    return { desktopRunning: false, daemonRunning: false }
   }
 }
 
@@ -219,7 +349,7 @@ function candidateAntigravityBinaries(homeDir, platform) {
   return out
 }
 
-function candidateCodexBinaries(homeDir, platform) {
+export function candidateCodexBinaries(homeDir, platform) {
   const envBin = String(process.env.QUAY_CODEX_BIN || '').trim()
   const out = []
   if (envBin) out.push(envBin)
@@ -237,6 +367,9 @@ function candidateCodexBinaries(homeDir, platform) {
   }
   if (platform === 'darwin') {
     out.push(
+      // 新版 ChatGPT/Codex 桌面端把 CLI 打包为独立的 CodexCLI.app。
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+      path.join(homeDir, 'Applications', 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'CodexCLI.app', 'Contents', 'MacOS', 'codex'),
       '/Applications/ChatGPT.app/Contents/Resources/codex',
       '/Applications/Codex.app/Contents/Resources/codex',
       '/opt/homebrew/bin/codex',
@@ -359,9 +492,27 @@ export function createAgentBridge({
   discoverAntigravityOverride = null,
   codexConnectOverride = null,
   codexStatusOverride = null,
+  codexProcessDetectorOverride = null,
+  screenCapabilities = null,
+  hermesHome = '',
+  hermesPort = 0,
+  discoverHermesOverride = null,
+  hermesBridge = null,
 } = {}) {
   const localHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 32, maxFreeSockets: 8, keepAliveMsecs: 60_000 })
   const agyCache = new Map() // appDataDir -> { pid, httpPort, csrfToken, lsVersion, transportMode }
+  const agyHubRescanAt = new Map() // appDataDir -> last hub_*.json rescan timestamp while on PERSISTENT_LS
+  const HUB_RESCAN_INTERVAL_MS = 5_000
+  const codexHome = process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME) : path.join(homeDir, '.codex')
+  const codexSpawnEnv = () => ({ ...process.env, CODEX_HOME: codexHome })
+  const hermes = hermesBridge || createHermesBridge({
+    osHomeDir: homeDir,
+    hermesHome,
+    hermesPort,
+    platform,
+    logger,
+    discoverHermesOverride,
+  })
 
   async function readDiscoveryFile(filePath, transportMode) {
     try {
@@ -385,23 +536,7 @@ export function createAgentBridge({
     }
   }
 
-  async function discoverAntigravity(appDataDir = 'antigravity', { forceRefresh = false, allowLaunch = true } = {}) {
-    if (typeof discoverAntigravityOverride === 'function') {
-      return discoverAntigravityOverride(appDataDir, { forceRefresh, allowLaunch })
-    }
-    const cleanDir = isValidAppDataDir(appDataDir) ? appDataDir : 'antigravity'
-    if (!forceRefresh && agyCache.has(cleanDir)) {
-      const cached = agyCache.get(cleanDir)
-      if (isPidAlive(cached.pid) && await httpGetOk(`http://127.0.0.1:${cached.httpPort}/healthz`, 1_500)) {
-        return cached
-      }
-      agyCache.delete(cleanDir)
-    }
-
-    const daemonDir = path.join(homeDir, '.gemini', cleanDir, 'daemon')
-    mkdirSync(daemonDir, { recursive: true })
-
-    // 优先级 1：运行中的桌面 Hub（按修改时间从新到旧）
+  async function findLiveDesktopHub(daemonDir) {
     try {
       const hubFiles = readdirSync(daemonDir)
         .filter((f) => f.startsWith('hub_') && f.endsWith('.json'))
@@ -414,12 +549,47 @@ export function createAgentBridge({
         .sort((a, b) => b.mtime - a.mtime)
       for (const item of hubFiles) {
         const hit = await readDiscoveryFile(item.full, 'DESKTOP_HUB')
-        if (hit) {
-          agyCache.set(cleanDir, hit)
-          return hit
-        }
+        if (hit) return hit
       }
     } catch {}
+    return null
+  }
+
+  async function discoverAntigravity(appDataDir = 'antigravity', { forceRefresh = false, allowLaunch = true } = {}) {
+    if (typeof discoverAntigravityOverride === 'function') {
+      return discoverAntigravityOverride(appDataDir, { forceRefresh, allowLaunch })
+    }
+    const cleanDir = isValidAppDataDir(appDataDir) ? appDataDir : 'antigravity'
+    const daemonDir = path.join(homeDir, '.gemini', cleanDir, 'daemon')
+    if (!forceRefresh && agyCache.has(cleanDir)) {
+      const cached = agyCache.get(cleanDir)
+      // 若当前缓存的是常驻 PERSISTENT_LS，周期探测是否新启动了桌面 Hub 并无感切回，避免长期脱离桌面端实时会话
+      if (cached.transportMode === 'PERSISTENT_LS') {
+        const now = Date.now()
+        const lastScan = agyHubRescanAt.get(cleanDir) || 0
+        if (now - lastScan >= HUB_RESCAN_INTERVAL_MS) {
+          agyHubRescanAt.set(cleanDir, now)
+          const liveHub = await findLiveDesktopHub(daemonDir)
+          if (liveHub) {
+            agyCache.set(cleanDir, liveHub)
+            return liveHub
+          }
+        }
+      }
+      if (isPidAlive(cached.pid) && await httpGetOk(`http://127.0.0.1:${cached.httpPort}/healthz`, 1_500)) {
+        return cached
+      }
+      agyCache.delete(cleanDir)
+    }
+
+    mkdirSync(daemonDir, { recursive: true })
+
+    // 优先级 1：运行中的桌面 Hub（按修改时间从新到旧）
+    const liveHub = await findLiveDesktopHub(daemonDir)
+    if (liveHub) {
+      agyCache.set(cleanDir, liveHub)
+      return liveHub
+    }
 
     // 优先级 2：复用常驻 SSH/Gateway language_server
     const discFile = path.join(daemonDir, discoveryFileNameFor(REMOTE_LS_WORKSPACE_ID))
@@ -474,7 +644,7 @@ export function createAgentBridge({
 
   function listCodexControlSockets() {
     if (platform === 'win32') return []
-    const dir = path.join(homeDir, '.codex', 'app-server-control')
+    const dir = path.join(codexHome, 'app-server-control')
     if (!existsSync(dir)) return []
     try {
       return readdirSync(dir)
@@ -500,37 +670,54 @@ export function createAgentBridge({
 
   async function probeCodexStatus() {
     if (typeof codexStatusOverride === 'function') return codexStatusOverride()
+    const bin = findFirstExistingBinary(candidateCodexBinaries(homeDir, platform))
     const sockets = listCodexControlSockets()
-    if (sockets.length > 0) {
-      return {
-        available: true,
-        transportMode: 'DESKTOP_SHARED_PROXY',
-        daemonReused: true,
-        socketPath: sockets[0],
-        binary: findFirstExistingBinary(candidateCodexBinaries(homeDir, platform)),
+    let liveSocket = ''
+    for (const sockPath of sockets) {
+      if (await probeUnixSocketConnectable(sockPath)) {
+        liveSocket = sockPath
+        break
       }
     }
-    const bin = findFirstExistingBinary(candidateCodexBinaries(homeDir, platform))
+
+    const pidDaemonAlive = [
+      path.join(codexHome, 'app-server-daemon', 'app-server.pid'),
+      path.join(codexHome, 'app-server-daemon', 'daemon.pid'),
+      path.join(codexHome, 'app-server-control', 'app-server-control.sock.pid'),
+    ].some((pidFile) => isPidAlive(readPidFile(pidFile)))
+
+    const singletonAlive = hasAliveCodexSingletonLock(homeDir, platform)
+    const procState = typeof codexProcessDetectorOverride === 'function'
+      ? await codexProcessDetectorOverride(platform)
+      : (liveSocket && singletonAlive)
+        ? { desktopRunning: true, daemonRunning: true }
+        : await detectRunningCodexProcesses(platform)
+
+    const desktopRunning = Boolean(singletonAlive || procState?.desktopRunning)
+    const daemonRunning = Boolean(liveSocket || pidDaemonAlive || procState?.daemonRunning)
+    const running = Boolean(desktopRunning || daemonRunning)
+    const daemonReused = Boolean(liveSocket || pidDaemonAlive)
+    const installed = Boolean(bin)
+    const transportMode = daemonReused
+      ? 'DESKTOP_SHARED_PROXY'
+      : (running || installed)
+        ? 'CODEX_APP_SERVER'
+        : 'UNAVAILABLE'
+
     return {
-      available: Boolean(bin),
-      transportMode: bin ? 'DESKTOP_SHARED_PROXY' : 'UNAVAILABLE',
-      daemonReused: false,
-      socketPath: '',
+      available: Boolean(running || installed),
+      running,
+      desktopRunning,
+      daemonRunning,
+      installed,
+      transportMode,
+      daemonReused,
+      socketPath: liveSocket,
       binary: bin,
     }
   }
 
-  /**
-   * 连接到宿主机 Codex 守护进程：
-   * - POSIX：优先直连 `~/.codex/app-server-control/*.sock`（绝不重启已有守护进程）；
-   * - Windows 或无直接控制 socket：通过官方 `codex app-server proxy` 接入运行中的守护进程，
-   *   或拉起常驻共享守护进程后再连接（绝不 kill 已有进程）。
-   */
-  async function connectCodexUpstream() {
-    if (typeof codexConnectOverride === 'function') {
-      return codexConnectOverride()
-    }
-    // 1. POSIX 直接尝试已有控制 Unix Socket
+  async function connectExistingCodexSocket() {
     for (const sockPath of listCodexControlSockets()) {
       try {
         const { socket, leftover } = await connectLocalWebSocket({
@@ -542,15 +729,13 @@ export function createAgentBridge({
         return { kind: 'ws_socket', socket, leftover, daemonReused: true }
       } catch {}
     }
+    return null
+  }
 
-    const codexBin = findFirstExistingBinary(candidateCodexBinaries(homeDir, platform))
-    if (!codexBin) {
-      throw new Error('远端宿主机未找到 Codex 可执行文件')
-    }
-
-    // 2. 启动官方 `codex app-server proxy`（Windows 命名管道与 POSIX Unix Socket 全平台统一适配，不重启运行中守护进程）
+  function connectCodexViaProxy(codexBin) {
     const proxyProc = spawn(codexBin, ['app-server', 'proxy'], {
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: codexSpawnEnv(),
       windowsHide: true,
       shell: platform === 'win32' && codexBin.toLowerCase().endsWith('.cmd'),
     })
@@ -630,6 +815,79 @@ export function createAgentBridge({
     })
   }
 
+  /** 新版桌面端使用私有 stdio 管道时不暴露控制 socket，此时启动 CLI 自带的共享 daemon。 */
+  function startManagedCodexDaemon(codexBin) {
+    return new Promise((resolve, reject) => {
+      const proc = spawn(codexBin, ['app-server', 'daemon', 'start'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: codexSpawnEnv(),
+        windowsHide: true,
+        shell: platform === 'win32' && codexBin.toLowerCase().endsWith('.cmd'),
+      })
+      let stdout = ''
+      let stderr = ''
+      const timer = setTimeout(() => {
+        try { proc.kill() } catch {}
+        reject(new Error('codex app-server daemon start 超时'))
+      }, 30_000)
+      proc.stdout?.on('data', (chunk) => {
+        stdout = `${stdout}${chunk.toString('utf8')}`.slice(-2048)
+      })
+      proc.stderr?.on('data', (chunk) => {
+        stderr = `${stderr}${chunk.toString('utf8')}`.slice(-2048)
+      })
+      proc.once('error', (error) => {
+        clearTimeout(timer)
+        reject(error)
+      })
+      proc.once('exit', (code) => {
+        clearTimeout(timer)
+        if (code === 0) return resolve({ stdout, stderr })
+        const detail = String(stderr || stdout || '').trim().slice(-600)
+        reject(new Error(`codex app-server daemon start 退出 (${code})${detail ? `: ${detail}` : ''}`))
+      })
+    })
+  }
+
+  /**
+   * 连接到宿主机 Codex：
+   * - 优先复用已有共享控制 socket；
+   * - 其次通过官方 `codex app-server proxy` 接入；
+   * - 新版桌面端使用私有 stdio 且没有共享 socket 时，启动 CLI 自带的独立共享 daemon 后重试。
+   *   只管理这个独立 daemon，绝不关闭或接管桌面端自己的 app-server。
+   */
+  async function connectCodexUpstream() {
+    if (typeof codexConnectOverride === 'function') return codexConnectOverride()
+
+    const existing = await connectExistingCodexSocket()
+    if (existing) return existing
+
+    const codexBin = findFirstExistingBinary(candidateCodexBinaries(homeDir, platform))
+    if (!codexBin) throw new Error('远端宿主机未找到 Codex 可执行文件')
+
+    let proxyError = null
+    try {
+      return await connectCodexViaProxy(codexBin)
+    } catch (error) {
+      proxyError = error
+    }
+
+    const message = String(proxyError?.message || '')
+    const missingSharedSocket = /failed to connect|No such file|os error 2|app-server-control|control socket|cannot find the path/i.test(message)
+    if (!missingSharedSocket) throw proxyError
+
+    logger.warn?.('[agent-bridge] 未找到 Codex 共享控制通道，启动独立 app-server daemon')
+    try {
+      await startManagedCodexDaemon(codexBin)
+    } catch (error) {
+      throw new Error(`${message}；自动启动共享 Codex app-server 失败: ${String(error?.message || error)}`)
+    }
+
+    const afterStart = await connectExistingCodexSocket()
+    if (afterStart) return afterStart
+    return connectCodexViaProxy(codexBin)
+  }
+
   // ───────────────────────────── E2E HTTP 处理器 ─────────────────────────────
 
   function sendEncryptedJson({ writeFrame, finish }, status, obj) {
@@ -652,31 +910,90 @@ export function createAgentBridge({
     }
   }
 
-  async function handleCapabilities(ctx) {
-    const [agy, codex] = await Promise.all([
+  async function handleCapabilities(ctx, { scopeAgent = null } = {}) {
+    const [agy, codex, hermesStatus] = await Promise.all([
       discoverAntigravity('antigravity', { allowLaunch: false }).catch(() => null),
       probeCodexStatus().catch(() => ({ available: false, transportMode: 'UNAVAILABLE', daemonReused: false })),
+      hermes.probeHermesStatus().catch(() => ({
+        available: false,
+        running: false,
+        transportMode: 'UNAVAILABLE',
+        apiOrigin: '',
+        codeVersion: '',
+        authMode: 'basic',
+        authConfigured: false,
+        username: '',
+      })),
     ])
     const agyBin = agy ? 'running' : findFirstExistingBinary(candidateAntigravityBinaries(homeDir, platform))
+    const screens = typeof screenCapabilities === 'function'
+      ? screenCapabilities()
+      : { hostScreen: false, hostScreenEnabled: false, virtualScreen: false }
+    const include = (name) => !scopeAgent || scopeAgent === name
     sendEncryptedJson(ctx, 200, {
       ok: true,
       protocolVersion: 1,
       platform,
       home: homeDir,
       ptyMode: platform === 'win32' ? 'pipe' : 'pty',
-      antigravity: {
-        available: Boolean(agy || agyBin),
-        running: Boolean(agy),
-        transportMode: agy?.transportMode || (agyBin ? 'PERSISTENT_LS' : 'UNAVAILABLE'),
-        lsVersion: agy?.lsVersion || '',
-        appDataDir: 'antigravity',
+      ...(scopeAgent ? { primaryAgent: scopeAgent, scoped: true } : {}),
+      antigravity: include('antigravity')
+        ? {
+          available: Boolean(agy || agyBin),
+          running: Boolean(agy),
+          transportMode: agy?.transportMode || (agyBin ? 'PERSISTENT_LS' : 'UNAVAILABLE'),
+          lsVersion: agy?.lsVersion || '',
+          appDataDir: 'antigravity',
+        }
+        : { available: false, running: false, transportMode: 'UNAVAILABLE', lsVersion: '', appDataDir: 'antigravity' },
+      codex: include('codex')
+        ? {
+          available: Boolean(codex?.available),
+          running: Boolean(codex?.running),
+          desktopRunning: Boolean(codex?.desktopRunning),
+          daemonRunning: Boolean(codex?.daemonRunning),
+          installed: Boolean(codex?.installed ?? codex?.binary),
+          transportMode: codex?.transportMode || 'UNAVAILABLE',
+          daemonReused: Boolean(codex?.daemonReused),
+        }
+        : {
+          available: false,
+          running: false,
+          desktopRunning: false,
+          daemonRunning: false,
+          installed: false,
+          transportMode: 'UNAVAILABLE',
+          daemonReused: false,
+        },
+      hermes: include('hermes')
+        ? {
+          available: Boolean(hermesStatus?.available),
+          running: Boolean(hermesStatus?.running),
+          transportMode: hermesStatus?.transportMode || 'UNAVAILABLE',
+          apiOrigin: hermesStatus?.apiOrigin || '',
+          codeVersion: hermesStatus?.codeVersion || '',
+          authMode: 'basic',
+          authConfigured: Boolean(hermesStatus?.authConfigured),
+          username: hermesStatus?.username || '',
+        }
+        : {
+          available: false,
+          running: false,
+          transportMode: 'UNAVAILABLE',
+          apiOrigin: '',
+          codeVersion: '',
+          authMode: 'basic',
+          authConfigured: false,
+          username: '',
+        },
+      // 屏幕能力与 Codex / Antigravity / Hermes 连接解耦：任一已绑定的 E2EE 会话都可走
+      // /botmode/api/host-screen/*（物理主屏）或 /gw/*（虚拟屏）访问同一台 acdRemote。
+      screens: {
+        hostScreen: Boolean(screens?.hostScreen),
+        hostScreenEnabled: Boolean(screens?.hostScreenEnabled),
+        virtualScreen: Boolean(screens?.virtualScreen),
       },
-      codex: {
-        available: Boolean(codex?.available),
-        transportMode: codex?.transportMode || 'UNAVAILABLE',
-        daemonReused: Boolean(codex?.daemonReused),
-      },
-      dshAvailable: Boolean(typeof dshAvailable === 'function' ? dshAvailable() : dshAvailable),
+      dshAvailable: include('dsh') && Boolean(typeof dshAvailable === 'function' ? dshAvailable() : dshAvailable),
     })
   }
 
@@ -909,7 +1226,7 @@ export function createAgentBridge({
     }
   }
 
-  async function handleHttp(envelope, ctx) {
+  async function handleHttp(envelope, ctx, { scopeAgent = null } = {}) {
     const parsedUrl = new URL(envelope.p, 'http://agent.invalid')
     const method = String(envelope.m || 'GET').toUpperCase()
     const bodyBuffer = typeof envelope.b === 'string' && envelope.b.length > 0
@@ -917,9 +1234,26 @@ export function createAgentBridge({
       : null
 
     if (parsedUrl.pathname === '/__agent/capabilities') {
-      return handleCapabilities(ctx)
+      return handleCapabilities(ctx, { scopeAgent })
+    }
+    if (hermes.isHermesPath(parsedUrl.pathname)) {
+      if (scopeAgent && scopeAgent !== 'hermes') {
+        return sendEncryptedJson(ctx, 403, { error: 'agent_scope_mismatch', agentType: scopeAgent })
+      }
+      return hermes.handleHttp(envelope, ctx)
+    }
+    if (parsedUrl.pathname === '/__agent/system') {
+      if (method !== 'GET') {
+        return sendEncryptedJson(ctx, 405, { error: 'method_not_allowed' })
+      }
+      const diskPath = parsedUrl.searchParams.get('disk_path') || parsedUrl.searchParams.get('diskPath') || ''
+      const info = await getHostSystemInfo({ diskPath })
+      return sendEncryptedJson(ctx, 200, info)
     }
     if (parsedUrl.pathname.startsWith('/__agent/antigravity/rpc/')) {
+      if (scopeAgent && scopeAgent !== 'antigravity') {
+        return sendEncryptedJson(ctx, 403, { error: 'agent_scope_mismatch', agentType: scopeAgent })
+      }
       return handleAntigravityRpc(parsedUrl, method, bodyBuffer, ctx)
     }
     if (parsedUrl.pathname.startsWith('/__agent/fs/')) {
@@ -936,7 +1270,7 @@ export function createAgentBridge({
     if (!cascadeId || !isValidAppDataDir(appDataDir)) {
       bridge.sendControl({ t: 'error', message: 'invalid cascadeId or appDataDir' })
       bridge.shutdown(1008, 'bad params')
-      return () => {}
+      return { onClientMessage() {}, close() {} }
     }
 
     let upReq = null
@@ -947,10 +1281,10 @@ export function createAgentBridge({
       try { upReq?.destroy() } catch {}
     }
 
-    const startStream = async (useLegacy) => {
+    const startStream = async (useLegacy, forceRefresh = false) => {
       let target
       try {
-        target = await discoverAntigravity(appDataDir, { allowLaunch: true })
+        target = await discoverAntigravity(appDataDir, { forceRefresh, allowLaunch: true })
       } catch (err) {
         bridge.sendControl({ t: 'error', message: String(err?.message || err) })
         bridge.shutdown(1011, 'antigravity unavailable')
@@ -991,9 +1325,15 @@ export function createAgentBridge({
             upRes.destroy()
             return
           }
+          if ((upRes.statusCode === 401 || upRes.statusCode === 403) && !forceRefresh) {
+            upRes.resume()
+            agyCache.delete(appDataDir)
+            void startStream(useLegacy, true)
+            return
+          }
           if ((upRes.statusCode === 404 || upRes.statusCode === 501) && !useLegacy) {
             upRes.resume()
-            void startStream(true)
+            void startStream(true, forceRefresh)
             return
           }
           if (upRes.statusCode < 200 || upRes.statusCode >= 300) {
@@ -1263,12 +1603,31 @@ export function createAgentBridge({
     }
   }
 
-  function handleWs(targetPath, bridge) {
+  function handleWs(targetPath, bridge, init = {}) {
+    const scopeAgent = init?.scopeAgent || null
     const parsedUrl = new URL(targetPath, 'http://agent.invalid')
+    if (hermes.isHermesPath(parsedUrl.pathname)) {
+      if (scopeAgent && scopeAgent !== 'hermes') {
+        bridge.sendControl({ t: 'error', message: `agent_scope_mismatch: ${scopeAgent}` })
+        bridge.shutdown(1008, 'agent scope mismatch')
+        return { onClientMessage() {}, close() {} }
+      }
+      return hermes.handleWs(targetPath, bridge, init)
+    }
     if (parsedUrl.pathname === '/__agent/antigravity/stream') {
+      if (scopeAgent && scopeAgent !== 'antigravity') {
+        bridge.sendControl({ t: 'error', message: `agent_scope_mismatch: ${scopeAgent}` })
+        bridge.shutdown(1008, 'agent scope mismatch')
+        return { onClientMessage() {}, close() {} }
+      }
       return handleAntigravityStreamWs(parsedUrl, bridge)
     }
     if (parsedUrl.pathname === '/__agent/codex/rpc') {
+      if (scopeAgent && scopeAgent !== 'codex') {
+        bridge.sendControl({ t: 'error', message: `agent_scope_mismatch: ${scopeAgent}` })
+        bridge.shutdown(1008, 'agent scope mismatch')
+        return { onClientMessage() {}, close() {} }
+      }
       return handleCodexRpcWs(bridge)
     }
     if (parsedUrl.pathname === '/__agent/pty') {
@@ -1285,6 +1644,7 @@ export function createAgentBridge({
 
   function close() {
     try { localHttpAgent.destroy() } catch {}
+    try { hermes.close() } catch {}
   }
 
   return {
@@ -1293,6 +1653,10 @@ export function createAgentBridge({
     handleWs,
     discoverAntigravity,
     probeCodexStatus,
+    connectCodexUpstream,
+    discoverHermes: hermes.discoverHermes,
+    probeHermesStatus: hermes.probeHermesStatus,
+    setHermesBasicAuth: hermes.setBasicAuthCredentials,
     close,
   }
 }

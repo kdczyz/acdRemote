@@ -1,0 +1,5 @@
+{
+  "name": "acdremote-builtin-modules",
+  "private": true,
+  "type": "module"
+}

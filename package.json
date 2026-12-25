@@ -1,7 +1,13 @@
 {
   "name": "acd-remote",
-  "version": "1.0.0",
-  "description": "acdRemote — 聚合 DSH / Antigravity / Codex 三端能力的桌面登录与 E2EE 中继宿主机客户端",
+  "version": "1.2.0",
+  "description": "acdRemote — 聚合 DSH / Antigravity / Codex / Hermes 四端能力的桌面登录与 E2EE 中继宿主机客户端",
+  "author": "QuayRemote",
+  "homepage": "https://github.com/kdczyz/acdRemote",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kdczyz/acdRemote.git"
+  },
   "type": "module",
   "main": "electron/main.cjs",
   "bin": {
@@ -16,6 +22,10 @@
     "cli": "node src/cli.mjs",
     "test": "node --test test/*.test.mjs",
     "electron": "electron .",
+    "desktop:build:mac:dir": "electron-builder --mac dir",
+    "desktop:build:mac:local": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir && node scripts/mac-local-sign.mjs",
+    "desktop:build:mac:universal": "electron-builder --mac dmg zip --universal",
+    "mac:release:check": "node scripts/mac-release-check.mjs",
     "desktop:build:win": "electron-builder --win nsis portable",
     "desktop:build:mac": "electron-builder --mac dmg zip",
     "desktop:build:linux": "electron-builder --linux AppImage deb"
@@ -27,8 +37,11 @@
   "build": {
     "appId": "com.quaybot.acdremote",
     "productName": "acdRemote",
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "asar": true,
     "directories": {
-      "output": "dist"
+      "output": "dist",
+      "buildResources": "build"
     },
     "files": [
       "acd-remote.mjs",
@@ -36,16 +49,64 @@
       "src/**/*",
       "package.json"
     ],
+    "extraResources": [
+      {
+        "from": "modules/virtual-screen",
+        "to": "modules/virtual-screen"
+      },
+      {
+        "from": "modules/host-screen",
+        "to": "modules/host-screen"
+      },
+      {
+        "from": "modules/remote",
+        "to": "modules/remote"
+      },
+      {
+        "from": "modules/settings/store.js",
+        "to": "modules/settings/store.js"
+      },
+      {
+        "from": "modules/package.json",
+        "to": "modules/package.json"
+      }
+    ],
     "win": {
-      "target": ["nsis", "portable"]
+      "target": ["nsis", "portable"],
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-${version}-win-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-win-${arch}-portable.${ext}"
     },
     "mac": {
       "target": ["dmg", "zip"],
-      "category": "public.app-category.developer-tools"
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}",
+      "category": "public.app-category.developer-tools",
+      "icon": "icon.icns",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "notarize": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "darkModeSupport": true,
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "acdRemote 需要访问本地网络，以便与同一局域网内的手机和其他设备建立端到端加密连接。",
+        "NSScreenCaptureUsageDescription": "acdRemote 需要捕获主屏幕画面，以便通过端到端加密通道共享给已配对的设备。",
+        "NSHumanReadableCopyright": "Copyright © QuayRemote"
+      }
     },
     "linux": {
       "target": ["AppImage", "deb"],
-      "category": "Development"
+      "icon": "icon.png",
+      "category": "Development",
+      "maintainer": "QuayRemote <kdczyz@users.noreply.github.com>",
+      "vendor": "QuayRemote",
+      "artifactName": "${productName}-${version}-linux-${arch}.${ext}"
     }
   }
 }

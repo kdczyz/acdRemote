@@ -44,7 +44,8 @@ const ADMIN_COOKIE_TTL_MS = 24 * 60 * 60 * 1000
 const USER_COOKIE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const DEVICE_NAME_RE = /^remote[0-9]{1,3}$/
 const DEVICE_KEY_RE = /^[a-zA-Z0-9_-]{8,64}$/
-const MAX_HOSTS_PER_ACCOUNT = 10
+const MAX_HOSTS_PER_ACCOUNT = 50
+export const VALID_AGENT_TYPES = new Set(['dsh', 'antigravity', 'codex', 'hermes'])
 const DEFAULT_ADMIN_MAX_FAILURES = 5
 const MAX_RECENT_IPS = 20
 const MAX_SESSION_HISTORY = 40
@@ -53,6 +54,11 @@ const MAX_EVENTS = 150
 function sanitizeDeviceKey(raw) {
   const s = String(raw || '').trim()
   return DEVICE_KEY_RE.test(s) ? s : ''
+}
+
+function sanitizeAgentType(raw) {
+  const s = String(raw || '').trim().toLowerCase()
+  return VALID_AGENT_TYPES.has(s) ? s : ''
 }
 
 function sanitizeDeviceLabel(raw) {
@@ -205,6 +211,7 @@ export class HubAccountStore {
     turnstileVerifier = null,
     adminPassword = '',
     adminMaxFailures = DEFAULT_ADMIN_MAX_FAILURES,
+    maxHostsPerAccount = MAX_HOSTS_PER_ACCOUNT,
     sessionSecret = '',
     accountTicketSecret = '',
     sendMail = null,
@@ -223,6 +230,7 @@ export class HubAccountStore {
     this.turnstileVerifier = turnstileVerifier
     this.adminPassword = String(adminPassword || '').trim()
     this.adminMaxFailures = Math.max(1, Number(adminMaxFailures) || DEFAULT_ADMIN_MAX_FAILURES)
+    this.maxHostsPerAccount = Math.max(1, Math.min(999, Number(maxHostsPerAccount) || MAX_HOSTS_PER_ACCOUNT))
     this.sessionSecret = String(sessionSecret || '').trim() || randomBytes(32).toString('hex')
     // 账号票据签名密钥：宿主机插件需持有同一把来验签；未配置时回退到 sessionSecret 派生（单机自测）。
     this.accountTicketSecret = String(accountTicketSecret || '').trim()
@@ -359,6 +367,7 @@ export class HubAccountStore {
                     deviceName,
                     label: String(h.label || '设备'),
                     deviceKey: sanitizeDeviceKey(h.deviceKey),
+                    agentType: sanitizeAgentType(h.agentType),
                     agentSecretHash: String(h.agentSecretHash || ''),
                     createdAt: Number(h.createdAt || 0) || Date.now(),
                     updatedAt: Number(h.updatedAt || 0) || Date.now(),
@@ -754,6 +763,8 @@ export class HubAccountStore {
     turnstileToken,
     deviceKey = '',
     deviceLabel = '',
+    agentType = '',
+    createDefaultHost = true,
     skipTurnstile = false,
     remoteIp = '',
     reqOrigin = '',
@@ -791,29 +802,34 @@ export class HubAccountStore {
 
     const slug = this.allocateSlug(email)
     const { salt, hash } = hashPassword(password)
-    const agentSecret = randomBytes(32).toString('hex')
+    const agentSecret = createDefaultHost ? randomBytes(32).toString('hex') : null
     const now = Date.now()
     const cleanDeviceKey = sanitizeDeviceKey(deviceKey)
     const cleanDeviceLabel = sanitizeDeviceLabel(deviceLabel)
+    const cleanAgentType = sanitizeAgentType(agentType)
     const user = {
       email,
       slug,
       passwordSalt: salt,
       passwordHash: hash,
       // 仅落盘哈希，服务端不再留存明文 agentSecret
-      agentSecretHash: sha256Hex(agentSecret),
-      // 多主机：一个账号可绑定多台宿主机，每台独立 hostId + 独立 agentSecret
-      hosts: [{
-        hostId: `${slug}/remote1`,
-        deviceName: 'remote1',
-        label: cleanDeviceLabel || '默认设备',
-        deviceKey: cleanDeviceKey,
-        agentSecretHash: sha256Hex(agentSecret),
-        createdAt: now,
-        updatedAt: now,
-        disabled: false,
-      }],
-      agentSecretRotatedAt: now,
+      agentSecretHash: agentSecret ? sha256Hex(agentSecret) : '',
+      // 多主机：一个账号可绑定多台宿主机，每台独立 hostId + 独立 agentSecret；
+      // createDefaultHost=false 时登录后再按在线 Agent 动态分配 remoteN
+      hosts: createDefaultHost
+        ? [{
+          hostId: `${slug}/remote1`,
+          deviceName: 'remote1',
+          label: cleanDeviceLabel || '默认设备',
+          deviceKey: cleanDeviceKey,
+          agentType: cleanAgentType,
+          agentSecretHash: sha256Hex(agentSecret),
+          createdAt: now,
+          updatedAt: now,
+          disabled: false,
+        }]
+        : [],
+      agentSecretRotatedAt: agentSecret ? now : 0,
       disabled: false,
       createdAt: now,
       updatedAt: now,
@@ -821,7 +837,10 @@ export class HubAccountStore {
       lastLoginIp: String(remoteIp || ''),
     }
     this.usersByEmail.set(email, user)
-    this.emailBySlug.set(slug, email)
+    this.emailByAccountSlug.set(slug, email)
+    if (createDefaultHost) {
+      this.emailBySlug.set(`${slug}/remote1`, email)
+    }
     this.#saveAccounts()
     this.#ensureTelemetry(slug)
     this.recordEvent('user_registered', { email, slug, ip: remoteIp })
@@ -834,8 +853,8 @@ export class HubAccountStore {
         slug: user.slug,
         hostId: user.slug,
         agentSecret,
-        agentSecretIssued: true,
-        publicUrl: this.buildAssignedUrl(this.#primaryHostId(user), reqOrigin),
+        agentSecretIssued: Boolean(agentSecret),
+        publicUrl: createDefaultHost ? this.buildAssignedUrl(this.#primaryHostId(user), reqOrigin) : '',
         accountUrl: this.buildAssignedUrl(user.slug, reqOrigin),
         gatewayUrl: this.publicUrl || reqOrigin || '',
         createdAt: user.createdAt,
@@ -924,7 +943,7 @@ export class HubAccountStore {
   /**
    * 生成一次性 OAuth state（10 分钟有效、消费即焚），用于 /api/auth/github/start。
    */
-  createGithubState({ email = '', purpose = 'login', remoteIp = '', app = false, deviceKey = '', deviceLabel = '', returnUrl = '' } = {}) {
+  createGithubState({ email = '', purpose = 'login', remoteIp = '', app = false, deviceKey = '', deviceLabel = '', agentType = '', returnUrl = '' } = {}) {
     // 顺手清理过期 state，避免长时间运行时内存膨胀
     const now = Date.now()
     for (const [key, rec] of this.githubStates) {
@@ -933,10 +952,11 @@ export class HubAccountStore {
     const state = randomBytes(24).toString('base64url')
     this.githubStates.set(state, {
       email: normalizeEmail(email),
-      purpose: purpose === 'bind' ? 'bind' : 'login',
+      purpose: purpose === 'session' ? 'session' : (purpose === 'bind' ? 'bind' : 'login'),
       app: Boolean(app),
       deviceKey: sanitizeDeviceKey(deviceKey),
       deviceLabel: sanitizeDeviceLabel(deviceLabel),
+      agentType: sanitizeAgentType(agentType),
       returnUrl: String(returnUrl || '').slice(0, 1000),
       ip: String(remoteIp || ''),
       expiresAt: now + 10 * 60 * 1000,
@@ -1026,25 +1046,29 @@ export class HubAccountStore {
         user = existing
       } else {
         const slug = this.allocateSlug(email)
-        const agentSecret = randomBytes(32).toString('hex')
+        const createDefaultHost = stateRec?.purpose !== 'session'
+        const agentSecret = createDefaultHost ? randomBytes(32).toString('hex') : null
         const now = Date.now()
         user = {
           email,
           slug,
           passwordSalt: '',
           passwordHash: '',
-          agentSecretHash: sha256Hex(agentSecret),
-          hosts: [{
-            hostId: `${slug}/remote1`,
-            deviceName: 'remote1',
-            label: profile?.name || 'GitHub 设备',
-            deviceKey: '',
-            agentSecretHash: sha256Hex(agentSecret),
-            createdAt: now,
-            updatedAt: now,
-            disabled: false,
-          }],
-          agentSecretRotatedAt: now,
+          agentSecretHash: agentSecret ? sha256Hex(agentSecret) : '',
+          hosts: createDefaultHost
+            ? [{
+              hostId: `${slug}/remote1`,
+              deviceName: 'remote1',
+              label: profile?.name || 'GitHub 设备',
+              deviceKey: '',
+              agentType: '',
+              agentSecretHash: sha256Hex(agentSecret),
+              createdAt: now,
+              updatedAt: now,
+              disabled: false,
+            }]
+            : [],
+          agentSecretRotatedAt: agentSecret ? now : 0,
           disabled: false,
           createdAt: now,
           updatedAt: now,
@@ -1053,7 +1077,9 @@ export class HubAccountStore {
         }
         this.usersByEmail.set(email, user)
         this.emailByAccountSlug.set(slug, email)
-        this.emailBySlug.set(`${slug}/remote1`, email)
+        if (createDefaultHost) {
+          this.emailBySlug.set(`${slug}/remote1`, email)
+        }
         this.#ensureTelemetry(slug)
         created = true
       }
@@ -1259,6 +1285,8 @@ export class HubAccountStore {
         host.deviceName = rawId.includes('/') ? rawId.split('/')[1] : 'remote1'
       }
       if (!rawId.includes('/')) host.hostId = `${rawId}/${host.deviceName}`
+      host.deviceKey = sanitizeDeviceKey(host.deviceKey)
+      host.agentType = sanitizeAgentType(host.agentType)
     }
     this.emailByAccountSlug.set(user.slug, user.email)
     for (const host of user.hosts) {
@@ -1278,6 +1306,8 @@ export class HubAccountStore {
       hostId: host.hostId,
       deviceName: host.deviceName || 'remote1',
       label: host.label || '设备',
+      deviceKey: sanitizeDeviceKey(host.deviceKey),
+      agentType: sanitizeAgentType(host.agentType),
       publicUrl: this.buildAssignedUrl(host.hostId, reqOrigin),
       createdAt: Number(host.createdAt || 0),
       updatedAt: Number(host.updatedAt || 0),
@@ -1306,14 +1336,14 @@ export class HubAccountStore {
     return lookup(key) || lookup(`${key}/remote1`)
   }
 
-  createHost({ email: rawEmail, label = '', reqOrigin = '' } = {}) {
+  createHost({ email: rawEmail, label = '', deviceKey = '', agentType = '', reqOrigin = '' } = {}) {
     const email = normalizeEmail(rawEmail)
     const user = this.usersByEmail.get(email)
     if (!user) return { ok: false, status: 404, error: 'account_not_found', message: '账号不存在' }
     if (user.disabled) return { ok: false, status: 403, error: 'account_disabled', message: '账号已被禁用' }
     const hosts = this.#ensureHosts(user)
-    if (hosts.length >= MAX_HOSTS_PER_ACCOUNT) {
-      return { ok: false, status: 409, error: 'too_many_hosts', message: `单个账号最多绑定 ${MAX_HOSTS_PER_ACCOUNT} 台设备` }
+    if (hosts.length >= this.maxHostsPerAccount) {
+      return { ok: false, status: 409, error: 'too_many_hosts', message: `单个账号最多绑定 ${this.maxHostsPerAccount} 台设备` }
     }
     // 设备名固定 remote1、remote2…：既符合 /<account>/remoteN 路径规范，也不会与业务路径冲突
     let deviceName = ''
@@ -1329,11 +1359,13 @@ export class HubAccountStore {
     const hostId = `${user.slug}/${deviceName}`
     const agentSecret = randomBytes(32).toString('hex')
     const now = Date.now()
+    const cleanAgentType = sanitizeAgentType(agentType)
     const host = {
       hostId,
       deviceName,
       label: sanitizeDeviceLabel(label) || deviceName,
-      deviceKey: '',
+      deviceKey: sanitizeDeviceKey(deviceKey),
+      agentType: cleanAgentType,
       agentSecretHash: sha256Hex(agentSecret),
       createdAt: now,
       updatedAt: now,
@@ -1344,7 +1376,7 @@ export class HubAccountStore {
     this.emailBySlug.set(hostId, email)
     this.#saveAccounts()
     this.#ensureTelemetry(hostId)
-    this.recordEvent('host_created', { email, hostId })
+    this.recordEvent('host_created', { email, hostId, agentType: cleanAgentType })
     return { ok: true, status: 201, host: this.#publicHost(host, reqOrigin), agentSecret }
   }
 
@@ -1352,12 +1384,13 @@ export class HubAccountStore {
    * 宿主机插件登录自动登记设备：
    * - 同 deviceKey 已存在 → 复用该设备条目，仅轮换这一台设备的密钥（不影响同账号其他在线设备）
    * - 若尚未绑定 deviceKey 且仅有一台未认领的离线默认设备 remote1 → 认领 remote1
-   * - 否则自动新增 remote2/remote3… 并签发独立 agentSecret，实现一账号多设备免顶号同时在线
+   * - 否则自动新增 remote2/remote3… 并签发独立 agentSecret，实现一账号多设备/多 Agent 免顶号同时在线
    */
   enrollDeviceHost({
     email: rawEmail,
     deviceKey = '',
     deviceLabel = '',
+    agentType = '',
     isHostOnline = null,
     reqOrigin = '',
   } = {}) {
@@ -1369,6 +1402,7 @@ export class HubAccountStore {
     const hosts = this.#ensureHosts(user)
     const cleanKey = sanitizeDeviceKey(deviceKey)
     const cleanLabel = sanitizeDeviceLabel(deviceLabel)
+    const cleanAgentType = sanitizeAgentType(agentType)
     const now = Date.now()
     const checkOnline = typeof isHostOnline === 'function' ? isHostOnline : () => false
 
@@ -1380,6 +1414,7 @@ export class HubAccountStore {
         matched.agentSecretHash = sha256Hex(agentSecret)
         matched.disabled = false
         matched.updatedAt = now
+        if (cleanAgentType) matched.agentType = cleanAgentType
         if (cleanLabel && (!matched.label || matched.label === '默认设备' || matched.label === matched.deviceName)) {
           matched.label = cleanLabel
         }
@@ -1389,7 +1424,7 @@ export class HubAccountStore {
         }
         user.updatedAt = now
         this.#saveAccounts()
-        this.recordEvent('host_rebound', { email, hostId: matched.hostId, label: matched.label })
+        this.recordEvent('host_rebound', { email, hostId: matched.hostId, label: matched.label, agentType: matched.agentType || '' })
         return {
           ok: true,
           status: 200,
@@ -1407,6 +1442,7 @@ export class HubAccountStore {
       const target = hosts[0]
       const agentSecret = randomBytes(32).toString('hex')
       target.deviceKey = cleanKey
+      if (cleanAgentType) target.agentType = cleanAgentType
       target.agentSecretHash = sha256Hex(agentSecret)
       target.disabled = false
       target.updatedAt = now
@@ -1419,7 +1455,7 @@ export class HubAccountStore {
       }
       user.updatedAt = now
       this.#saveAccounts()
-      this.recordEvent('host_claimed', { email, hostId: target.hostId, label: target.label })
+      this.recordEvent('host_claimed', { email, hostId: target.hostId, label: target.label, agentType: target.agentType || '' })
       return {
         ok: true,
         status: 200,
@@ -1432,12 +1468,12 @@ export class HubAccountStore {
     }
 
     // 3) 已有其他在线或已认领设备：自动分配全新设备位 remote2/remote3…
-    if (hosts.length >= MAX_HOSTS_PER_ACCOUNT) {
+    if (hosts.length >= this.maxHostsPerAccount) {
       return {
         ok: false,
         status: 409,
         error: 'too_many_hosts',
-        message: `单个账号最多绑定 ${MAX_HOSTS_PER_ACCOUNT} 台设备，请先在「我的设备」页移除闲置设备`,
+        message: `单个账号最多绑定 ${this.maxHostsPerAccount} 台设备，请先在「我的设备」页移除闲置设备`,
       }
     }
     let deviceName = ''
@@ -1457,6 +1493,7 @@ export class HubAccountStore {
       deviceName,
       label: cleanLabel || deviceName,
       deviceKey: cleanKey,
+      agentType: cleanAgentType,
       agentSecretHash: sha256Hex(agentSecret),
       createdAt: now,
       updatedAt: now,
@@ -1467,7 +1504,7 @@ export class HubAccountStore {
     this.emailBySlug.set(hostId, email)
     this.#saveAccounts()
     this.#ensureTelemetry(hostId)
-    this.recordEvent('host_enrolled', { email, hostId, label: createdHost.label })
+    this.recordEvent('host_enrolled', { email, hostId, label: createdHost.label, agentType: cleanAgentType })
     return {
       ok: true,
       status: 201,
@@ -1947,6 +1984,7 @@ export class HubAccountStore {
         hostRows.push({
           hostId: h.hostId,
           label: h.label || '设备',
+          agentType: sanitizeAgentType(h.agentType),
           online: liveInfo.online,
           agentConns: liveInfo.agentConns,
           assignedUrl: this.buildAssignedUrl(h.hostId, reqOrigin),

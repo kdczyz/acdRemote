@@ -81,6 +81,9 @@ const DROP_REQUEST = new Set([
 ])
 
 const E2E_PREFIX = '/__dsh'
+// 物理主屏幕共享沿用 DSH host-screen 的原始路由。
+const HOST_SCREEN_PREFIX = '/botmode/api/host-screen/'
+const HOST_SCREEN_TOKEN_HEADER = 'x-acd-host-screen-token'
 // /gw/* 直通本机 botscreen 网关（默认 127.0.0.1:6200）。画面与输入走同一条 WS 链路：
 // Cloudflare 对 application/octet-stream 会缓冲，对 WS 是逐帧透传；同时省掉经 DSH 主进程中转的一跳。
 const GATEWAY_PREFIX = '/gw'
@@ -91,16 +94,28 @@ const PLAIN_COOKIE_ALIASES = ['dsh-auth-relay', 'dshr_plain']
 
 const nullLogger = { info() {}, warn() {}, error() {} }
 
-export function createEdge({ config, keys, sessions, upstream, logger = nullLogger, shimSource = null, connectPassword = null, credentials = null, agentBridge = undefined }) {
+export function createEdge({ config, keys, sessions, upstream, logger = nullLogger, shimSource = null, connectPassword = null, credentials = null, agentBridge = undefined, closeAgentBridge = undefined, agentType = null, ensureVirtualScreenGateway = null, hostScreenTarget = null, hostScreenToken = '' }) {
   const stats = { startedAt: Date.now(), requests: 0, e2e: 0, ws: 0, bytesIn: 0, bytesOut: 0, errors: 0, rejected: 0 }
   const shim = shimSource ?? readFileSync(SHIM_PATH, 'utf8')
   const shimBuild = createHash('sha256').update(shim).digest('hex').slice(0, 12)
   const plainSessions = new Map()
   const sessions_ttl = config.e2e.sessionTtlHours * 3_600_000
   const credStore = credentials ?? new CredentialStore({ stateDir: config.stateDir, logger })
+  const cleanAgentType = typeof agentType === 'string' && agentType.trim() ? agentType.trim().toLowerCase() : null
+  const shouldCloseAgentBridge = closeAgentBridge !== undefined ? Boolean(closeAgentBridge) : agentBridge === undefined
   const resolvedAgentBridge = agentBridge === false
     ? null
     : (agentBridge ?? createAgentBridge({ dshAvailable: () => Boolean(upstream?.ready), logger }))
+
+  async function ensureVirtualScreenReady() {
+    if (typeof ensureVirtualScreenGateway !== 'function') return null
+    try {
+      return await ensureVirtualScreenGateway()
+    } catch (error) {
+      logger.warn?.('[proxy] 虚拟屏网关启动失败:', String(error?.message || error))
+      return { available: false, error: String(error?.message || error) }
+    }
+  }
 
   // ── 账号免密绑定：验证中转网关签发的短期票据（App 不持有任何共享密钥） ──
   // 票据 = base64url(payload).base64url(HMAC-SHA256(accountTicketKey, "dsh-account-ticket-v1"|payloadB64))
@@ -277,6 +292,7 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
         stats.rejected += 1
         return sendJson(res, 403, { error: 'forbidden', hint: 'only screen stream / preview / state are exposed' })
       }
+      await ensureVirtualScreenReady()
       return proxyStatic(req, res, rewritten, { injectE2eShim: false, retried: true, target: gatewayTarget })
     }
 
@@ -393,6 +409,7 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
       version: 1,
       protoMax: PROTO_VERSION_V3,
       tunnelId: keys.tunnelId,
+      ...(cleanAgentType ? { agentType: cleanAgentType } : {}),
       fingerprint: keys.fingerprint(),
       upstream: upstream.ready,
       agentBridge: Boolean(resolvedAgentBridge),
@@ -574,19 +591,21 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
       return deny(res, 401, 'bad_proof')
     }
 
-    // 零知识密码 / 账号票据认证：成功即清零失败计数，并确保上游会话为最新 launch token
+    // 零知识密码 / 账号票据认证：成功即清零失败计数；非 DSH 专属节点无需唤醒 DSH 上游
     if (authMode === 'password' || authMode === 'account') {
       if (authMode === 'password') clearPasswordFailures(req)
-      try {
-        await upstream.ensure({ force: true })
-      } catch (error) {
-        logger.warn('e2e password bind upstream bootstrap failed', { error: String(error?.message ?? error) })
-        if (!resolvedAgentBridge) {
-          return sendJson(res, 502, { error: 'upstream_unavailable', detail: String(error?.message ?? error) })
+      if (!cleanAgentType || cleanAgentType === 'dsh') {
+        try {
+          await upstream.ensure({ force: true })
+        } catch (error) {
+          logger.warn('e2e password bind upstream bootstrap failed', { error: String(error?.message ?? error) })
+          if (!resolvedAgentBridge) {
+            return sendJson(res, 502, { error: 'upstream_unavailable', detail: String(error?.message ?? error) })
+          }
         }
-      }
-      if (!upstream.ready && !resolvedAgentBridge) {
-        return sendJson(res, 502, { error: 'upstream_unavailable' })
+        if (!upstream.ready && !resolvedAgentBridge) {
+          return sendJson(res, 502, { error: 'upstream_unavailable' })
+        }
       }
     }
 
@@ -891,17 +910,19 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
       return deny(res, 401, verifyRes.error)
     }
 
-    // 3) 确保上游 DSH 实时会话就绪（launch token 仅存本地内存，永不暴露给中转或客户端）
-    try {
-      await upstream.ensure({ force: true })
-    } catch (error) {
-      logger.warn('e2e v3 bind upstream bootstrap failed', { error: String(error?.message ?? error) })
-      if (!resolvedAgentBridge) {
-        return sendJson(res, 502, { error: 'upstream_unavailable', detail: String(error?.message ?? error) })
+    // 3) 确保上游 DSH 实时会话就绪（非 DSH 专属节点无需唤醒 DSH 上游）
+    if (!cleanAgentType || cleanAgentType === 'dsh') {
+      try {
+        await upstream.ensure({ force: true })
+      } catch (error) {
+        logger.warn('e2e v3 bind upstream bootstrap failed', { error: String(error?.message ?? error) })
+        if (!resolvedAgentBridge) {
+          return sendJson(res, 502, { error: 'upstream_unavailable', detail: String(error?.message ?? error) })
+        }
       }
-    }
-    if (!upstream.ready && !resolvedAgentBridge) {
-      return sendJson(res, 502, { error: 'upstream_unavailable' })
+      if (!upstream.ready && !resolvedAgentBridge) {
+        return sendJson(res, 502, { error: 'upstream_unavailable' })
+      }
     }
 
     // 4) 复用现有 ECDH P-256 + HKDF-SHA256 + AES-256-GCM 流量层
@@ -1101,7 +1122,7 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
     const method = envelope.m
     let path = envelope.p
     if (resolvedAgentBridge?.isAgentPath(path)) {
-      await resolvedAgentBridge.handleHttp(envelope, { session, writeFrame, finish, res })
+      await resolvedAgentBridge.handleHttp(envelope, { session, writeFrame, finish, res }, { scopeAgent: cleanAgentType })
       return
     }
     const clientAcceptsGzip = envelope.z === 'gzip'
@@ -1118,8 +1139,20 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
       }
       path = `${rewritten.pathname}${rewritten.search}`
       target = gatewayTarget
+      await ensureVirtualScreenReady()
+    } else if (hostScreenTarget && path.startsWith(HOST_SCREEN_PREFIX)) {
+      target = hostScreenTarget
+    } else if (cleanAgentType && cleanAgentType !== 'dsh') {
+      stats.rejected += 1
+      writeFrame(FRAME_CONTROL, Buffer.from(JSON.stringify({ s: 403, h: { 'content-type': 'application/json; charset=utf-8' } })))
+      writeFrame(FRAME_DATA, Buffer.from(JSON.stringify({ error: 'agent_scope_mismatch', agentType: cleanAgentType })))
+      finish({ t: 'end' })
+      return
     }
     const headers = scrubUpstreamHeaders(envelope.h ?? {}, { method, target })
+    if (hostScreenTarget && target === hostScreenTarget) {
+      headers[HOST_SCREEN_TOKEN_HEADER] = hostScreenToken
+    }
     const bodyBuffer = typeof envelope.b === 'string' && envelope.b.length > 0 ? unb64u(envelope.b) : null
     const dstHost = target ? target.host : upstream.info.host
     const dstPort = target ? target.port : upstream.info.port
@@ -1328,6 +1361,7 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
         socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
         return
       }
+      await ensureVirtualScreenReady()
       await bridgePlainWebSocket(req, socket, head, `${targetPath}${url.search}`, plain, gatewayTarget)
       return
     }
@@ -1512,13 +1546,14 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
       if (resolvedAgentBridge?.isAgentPath(rawTargetPath)) {
         channelTargetPath = rawTargetPath
         if (channel) channel.targetPath = rawTargetPath
-        agentHandler = resolvedAgentBridge.handleWs(rawTargetPath, { sendControl, sendData, shutdown })
+        agentHandler = resolvedAgentBridge.handleWs(rawTargetPath, { sendControl, sendData, shutdown }, { ...init, scopeAgent: cleanAgentType })
         for (const item of queue.splice(0)) {
           agentHandler?.onClientMessage?.(item.opcode, item.payload)
         }
         return
       }
       const isGatewayWs = rawTargetPath.startsWith(`${GATEWAY_PREFIX}/`)
+      const isHostScreenWs = Boolean(hostScreenTarget && rawTargetPath.startsWith(HOST_SCREEN_PREFIX))
       let targetPath = rawTargetPath
       let wsTarget = null
       if (isGatewayWs) {
@@ -1531,6 +1566,13 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
         }
         targetPath = `${rewritten}${parsedGw.search}`
         wsTarget = gatewayTarget
+        await ensureVirtualScreenReady()
+      } else if (isHostScreenWs) {
+        wsTarget = hostScreenTarget
+      } else if (cleanAgentType && cleanAgentType !== 'dsh') {
+        sendControl({ t: 'error', message: `agent_scope_mismatch: ${cleanAgentType}` })
+        shutdown(1008, 'agent scope mismatch')
+        return
       }
       channelTargetPath = targetPath
       if (channel) channel.targetPath = targetPath
@@ -1538,9 +1580,10 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
         await ensureUpstreamWithBackoff().catch(() => {})
       }
       const buildTarget = () => (wsTarget
-        ? `${gatewayWsBase}${targetPath}`
+        ? `${wsTarget === gatewayTarget ? gatewayWsBase : `ws://${wsTarget.host}:${wsTarget.port}`}${targetPath}`
         : `ws://${upstream.info.host}:${upstream.info.port}${targetPath}`)
       const headers = scrubUpstreamHeaders(init?.h ?? {}, { method: 'GET', ws: true, target: wsTarget })
+      if (wsTarget === hostScreenTarget) headers[HOST_SCREEN_TOKEN_HEADER] = hostScreenToken
       const renewal = session.authMode === 'psk' ? sessions.takeRenewal(session, session.pskKid) : null
       if (renewal) sendControl({ t: 'rotate', renew: renewal })
       let target = buildTarget()
@@ -1556,6 +1599,7 @@ export function createEdge({ config, keys, sessions, upstream, logger = nullLogg
             await ensureUpstreamWithBackoff().catch(() => {})
           }
           const retryHeaders = scrubUpstreamHeaders(init?.h ?? {}, { method: 'GET', ws: true })
+          if (wsTarget === hostScreenTarget) retryHeaders[HOST_SCREEN_TOKEN_HEADER] = hostScreenToken
           target = buildTarget()
           try {
             upstreamWs = await connectWebSocket(target, { headers: retryHeaders, maxPayload: wsMaxPayload })
@@ -2383,7 +2427,9 @@ ${bodyContent}
     },
     credentials: credStore,
     close() {
-      try { resolvedAgentBridge?.close?.() } catch {}
+      if (shouldCloseAgentBridge) {
+        try { resolvedAgentBridge?.close?.() } catch {}
+      }
       return new Promise((resolve) => {
         try { server.closeIdleConnections?.() } catch {}
         try { server.closeAllConnections?.() } catch {}

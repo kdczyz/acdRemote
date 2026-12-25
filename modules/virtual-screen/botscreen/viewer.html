@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>接管虚拟屏</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0a0d10; color: #cfe3f2;
+    font: 13px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    overflow: hidden; }
+  #stage { position: fixed; inset: 48px 0 52px 0; display: flex; align-items: center; justify-content: center; }
+  #scr { display: block; background: #000; outline: none; cursor: default;
+    box-shadow: 0 0 0 1px rgba(148,163,184,.25); }
+  #hud { position: fixed; top: 0; left: 0; right: 0; height: 48px; display: flex; align-items: center;
+    gap: 10px; padding: 0 16px; background: rgba(15,23,42,.92); border-bottom: 1px solid rgba(148,163,184,.22);
+    font-size: 12.5px; }
+  #hud .dot { width: 9px; height: 9px; border-radius: 50%; background: #64748b; }
+  #hud[data-state="on"] .dot { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+  #hud[data-state="off"] .dot { background: #ef4444; }
+  #hud .name { font-weight: 600; color: #e2e8f0; }
+  #hud .hint { margin-left: auto; color: #93a4b8; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; height: 52px; display: flex; align-items: center;
+    gap: 8px; padding: 0 12px; background: rgba(15,23,42,.95); border-top: 1px solid rgba(148,163,184,.22);
+    overflow-x: auto; }
+  #bar input { flex: 1 1 180px; min-width: 120px; height: 32px; padding: 0 10px; border-radius: 7px;
+    border: 1px solid rgba(148,163,184,.3); background: #0b1220; color: #e2e8f0; font-size: 13px; }
+  #bar button { height: 32px; padding: 0 12px; border-radius: 7px; border: 1px solid rgba(148,163,184,.3);
+    background: #17212f; color: #dbe7f3; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+  #bar button:hover { background: #1e2b3d; }
+  #bar button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  #bar button.danger { background: #7f1d1d; border-color: #b91c1c; color: #fee2e2; }
+  #gate { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: #0a0d10; z-index: 20; text-align: center; padding: 24px; }
+  #gate .box { max-width: 420px; color: #93a4b8; }
+  #gate a { color: #93c5fd; }
+</style>
+</head>
+<body>
+<div id="hud" data-state="off">
+  <span class="dot"></span>
+  <span class="name" id="hudName">虚拟屏</span>
+  <span id="hudText">连接中…</span>
+  <span class="hint">关闭本窗口即归还控制权给 Bot</span>
+</div>
+<div id="stage"><canvas id="scr" width="1280" height="720" tabindex="0"></canvas></div>
+<div id="bar">
+  <input id="kb" placeholder="点这里输入要发送到屏幕的文本…" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button id="btnType" class="primary">发送文本</button>
+  <button data-key="Return">Enter</button>
+  <button data-key="Tab">Tab</button>
+  <button data-key="Escape">Esc</button>
+  <button data-key="BackSpace">⌫</button>
+  <button data-key="ctrl+l">Ctrl+L</button>
+  <button id="btnFit">适应</button>
+  <button id="btnClose" class="danger">关闭并归还</button>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var BOT = __BOT_ID__;
+  var TOKEN = __TAKEOVER_TOKEN__;
+
+  var canvas = document.getElementById("scr");
+  var ctx = canvas.getContext("2d", { alpha: false });
+  var hud = document.getElementById("hud");
+  var hudText = document.getElementById("hudText");
+  var hudName = document.getElementById("hudName");
+  var stage = document.getElementById("stage");
+  var kb = document.getElementById("kb");
+
+  hudName.textContent = BOT;
+
+  var sw = 1280, sh = 720;
+  var ws = null;
+  var destroyed = false;
+  var manualClose = false;
+  var lastMove = 0;
+
+  function setHud(state, text) {
+    hud.setAttribute("data-state", state);
+    hudText.textContent = text;
+  }
+
+  function gatewayBasePrefix() {
+    // 远程中继把网关挂在同源 /gw 下；直接访问网关时没有前缀。
+    var p = location.pathname;
+    return p.indexOf("/gw/") === 0 ? "/gw" : "";
+  }
+
+  function wsUrl() {
+    var prefix = gatewayBasePrefix();
+    var proto = location.protocol === "https:" ? "wss" : "ws";
+    return proto + "://" + location.host + prefix +
+      "/ws/screens/" + encodeURIComponent(BOT) +
+      "/stream?token=" + encodeURIComponent(TOKEN) + "&fmt=webp&bin=0";
+  }
+
+  function fitCanvas() {
+    var rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    var scale = Math.min(rect.width / sw, rect.height / sh);
+    canvas.style.width = Math.max(120, Math.floor(sw * scale)) + "px";
+    canvas.style.height = Math.max(60, Math.floor(sh * scale)) + "px";
+  }
+
+  function resizeBacking() {
+    if (canvas.width !== sw || canvas.height !== sh) {
+      canvas.width = sw;
+      canvas.height = sh;
+    }
+    fitCanvas();
+  }
+
+  function connect() {
+    if (destroyed) return;
+    setHud("off", "连接中…");
+    var sock;
+    try {
+      sock = new WebSocket(wsUrl());
+    } catch (e) {
+      setTimeout(connect, 1500);
+      return;
+    }
+    ws = sock;
+    sock.onopen = function () {
+      setHud("on", "已连接 · 人工接管中");
+    };
+    sock.onclose = function () {
+      if (ws === sock) ws = null;
+      if (destroyed) return;
+      setHud("off", "连接断开，正在重连…");
+      setTimeout(connect, 1200);
+    };
+    sock.onerror = function () { /* onclose handles retry */ };
+    sock.onmessage = function (ev) {
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "meta") {
+        if (msg.w > 0 && msg.h > 0) { sw = msg.w; sh = msg.h; resizeBacking(); }
+        return;
+      }
+      if (msg.type === "frame") { drawFrame(msg); return; }
+    };
+  }
+
+  async function drawFrame(f) {
+    if (f.w > 0 && f.h > 0 && (f.w !== sw || f.h !== sh)) { sw = f.w; sh = f.h; resizeBacking(); }
+    var tiles = f.tiles || [];
+    var mime = f.mime || "image/webp";
+    for (var i = 0; i < tiles.length; i++) {
+      var t = tiles[i];
+      try {
+        var bin = atob(t.d);
+        var u8 = new Uint8Array(bin.length);
+        for (var j = 0; j < bin.length; j++) u8[j] = bin.charCodeAt(j);
+        var bmp = await createImageBitmap(new Blob([u8], { type: mime }));
+        ctx.drawImage(bmp, t.x, t.y, t.w, t.h);
+        if (bmp.close) bmp.close();
+      } catch (e) {
+        // 解码失败：请求一次整帧自愈，避免画布长期错位
+        send({ type: "keyframe" });
+      }
+    }
+  }
+
+  function send(obj) {
+    if (ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify(obj)); } catch (e) { /* ignore */ }
+    }
+  }
+
+  // 归一化比例坐标：考虑画布在舞台中的等比留白（letterbox）
+  function ratio(ev) {
+    var rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    var scale = Math.min(rect.width / sw, rect.height / sh);
+    var drawW = sw * scale, drawH = sh * scale;
+    var offX = rect.left + (rect.width - drawW) / 2;
+    var offY = rect.top + (rect.height - drawH) / 2;
+    var rx = Math.max(0, Math.min(1, (ev.clientX - offX) / drawW));
+    var ry = Math.max(0, Math.min(1, (ev.clientY - offY) / drawH));
+    return { rx: Number(rx.toFixed(5)), ry: Number(ry.toFixed(5)),
+      x: Math.round(rx * (sw - 1)), y: Math.round(ry * (sh - 1)) };
+  }
+
+  var active = false, activeId = null, activeButton = 1;
+
+  canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+  canvas.addEventListener("pointerdown", function (ev) {
+    if (ev.button > 2 && ev.pointerType === "mouse") return;
+    ev.preventDefault();
+    try { canvas.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+    try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+    var p = ratio(ev);
+    if (!p) return;
+    var button = ev.button === 2 ? 3 : ev.button === 1 ? 2 : 1;
+    active = true; activeId = ev.pointerId; activeButton = button;
+    send({ kind: "mousedown", rx: p.rx, ry: p.ry, x: p.x, y: p.y, button: button });
+  });
+
+  canvas.addEventListener("pointermove", function (ev) {
+    var p = ratio(ev);
+    if (!p) return;
+    if (!active || activeId !== ev.pointerId) {
+      var now = Date.now();
+      if (now - lastMove < 30) return;
+      lastMove = now;
+      send({ kind: "move", rx: p.rx, ry: p.ry, x: p.x, y: p.y });
+      return;
+    }
+    send({ kind: "move", rx: p.rx, ry: p.ry, x: p.x, y: p.y });
+  });
+
+  function endPointer(ev) {
+    if (!active || activeId !== ev.pointerId) return;
+    active = false;
+    var id = ev.pointerId; activeId = null;
+    try { if (canvas.hasPointerCapture && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id); } catch (e) { /* ignore */ }
+    var p = ratio(ev);
+    if (p) send({ kind: "mouseup", rx: p.rx, ry: p.ry, x: p.x, y: p.y, button: activeButton });
+    activeButton = 1;
+  }
+  canvas.addEventListener("pointerup", endPointer);
+  canvas.addEventListener("pointercancel", endPointer);
+
+  canvas.addEventListener("dblclick", function (ev) {
+    var p = ratio(ev);
+    if (p) send({ kind: "dblclick", rx: p.rx, ry: p.ry, x: p.x, y: p.y, button: 1 });
+  });
+
+  canvas.addEventListener("wheel", function (ev) {
+    ev.preventDefault();
+    var p = ratio(ev);
+    if (!p) return;
+    var clicks = ev.deltaY > 0 ? 3 : -3;
+    send({ kind: "scroll", rx: p.rx, ry: p.ry, x: p.x, y: p.y, clicks: clicks });
+  }, { passive: false });
+
+  var SPECIAL = {
+    Enter: "Return", Backspace: "BackSpace", Escape: "Escape", Tab: "Tab",
+    Delete: "Delete", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left",
+    ArrowRight: "Right", Home: "Home", End: "End", PageUp: "Prior", PageDown: "Next", " ": "space"
+  };
+
+  window.addEventListener("keydown", function (ev) {
+    // 输入框内的按键交给输入框处理，避免重复上屏
+    if (ev.target === kb) return;
+    var mapped = SPECIAL[ev.key];
+    if (ev.ctrlKey || ev.altKey) {
+      var base = mapped || (ev.key.length === 1 ? ev.key.toLowerCase() : "");
+      if (!base) return;
+      ev.preventDefault();
+      send({ kind: "key", combo: (ev.ctrlKey ? "ctrl+" : "") + (ev.altKey ? "alt+" : "") + base });
+      return;
+    }
+    if (mapped) { ev.preventDefault(); send({ kind: "key", combo: mapped }); return; }
+    if (ev.key.length === 1 && !ev.metaKey) { ev.preventDefault(); send({ kind: "type", text: ev.key, press_enter: false }); }
+  });
+
+  document.getElementById("btnType").addEventListener("click", function () {
+    var v = kb.value;
+    if (!v) return;
+    send({ kind: "type", text: v, press_enter: false });
+    kb.value = "";
+    kb.focus();
+  });
+  kb.addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (kb.value) send({ kind: "type", text: kb.value, press_enter: false });
+      kb.value = "";
+      send({ kind: "key", combo: "Return" });
+    }
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("#bar button[data-key]"), function (b) {
+    b.addEventListener("click", function () { send({ kind: "key", combo: b.getAttribute("data-key") }); });
+  });
+  document.getElementById("btnFit").addEventListener("click", fitCanvas);
+  document.getElementById("btnClose").addEventListener("click", function () {
+    manualClose = true;
+    destroyed = true;
+    try { if (ws) ws.close(); } catch (e) { /* ignore */ }
+    try { window.close(); } catch (e) { /* ignore */ }
+    setHud("off", "正在归还控制权…可直接关闭本窗口");
+  });
+
+  window.addEventListener("beforeunload", function () {
+    destroyed = true;
+    try { if (ws) ws.close(); } catch (e) { /* ignore */ }
+  });
+  window.addEventListener("resize", fitCanvas);
+
+  resizeBacking();
+  fitCanvas();
+  connect();
+})();
+</script>
+</body>
+</html>

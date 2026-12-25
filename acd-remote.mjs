@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AcdRemoteRuntime } from './src/runtime.mjs'
+import { isUsableIdentity } from './src/auth.mjs'
 import { createConsoleServer } from './src/console-server.mjs'
 
 function openDesktopWindow(url) {
@@ -31,8 +32,12 @@ export async function launchAcdRemote({
   autoStart = true,
   openBrowser = false,
   logger = console,
+  identityStore = null,
+  openExternal = null,
+  virtualScreenRoot = null,
+  hostScreenRoot = null,
 } = {}) {
-  const runtime = new AcdRemoteRuntime({ homeDir, localPort, lanPort, logger })
+  const runtime = new AcdRemoteRuntime({ homeDir, localPort, lanPort, logger, identityStore, openExternal: openExternal || openDesktopWindow, virtualScreenRoot, hostScreenRoot })
   const consoleServer = createConsoleServer({ runtime, port: consolePort, logger })
 
   let bound
@@ -46,8 +51,8 @@ export async function launchAcdRemote({
     }
   }
 
-  // 已登录账号或明确允许启动时，自动拉起统一聚合中继
-  if (autoStart && runtime.settings.autoStartRelay && runtime.identity?.hostId) {
+  // 已登录账号（含仅持有会话尚未分配 Agent remote 的状态）时，自动拉起运行时
+  if (autoStart && runtime.settings.autoStartRelay && isUsableIdentity(runtime.identity)) {
     await runtime.start().catch((err) => {
       logger.warn?.(`[acdRemote] 自动启动中继失败（可在界面手动重试）: ${String(err?.message || err)}`)
     })

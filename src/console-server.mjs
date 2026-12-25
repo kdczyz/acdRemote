@@ -213,6 +213,14 @@ export function createConsoleServer({ runtime, port = 0, logger = console } = {}
         const status = await runtime.configureManual(body)
         return sendJson(res, 200, { ok: true, status })
       }
+      if (method === 'POST' && pathname === '/api/auth/github') {
+        const body = await readJson(req)
+        const status = await runtime.loginWithGitHub(body)
+        return sendJson(res, 200, { ok: true, status })
+      }
+      if (method === 'POST' && pathname === '/api/auth/github/cancel') {
+        return sendJson(res, 200, runtime.cancelGitHubLogin())
+      }
       if (method === 'POST' && pathname === '/api/auth/logout') {
         const status = await runtime.logout()
         return sendJson(res, 200, { ok: true, status })
@@ -234,6 +242,15 @@ export function createConsoleServer({ runtime, port = 0, logger = console } = {}
         const status = await runtime.refreshProbes()
         return sendJson(res, 200, { ok: true, status })
       }
+      if (method === 'POST' && pathname === '/api/virtual-screen/start') {
+        const status = await runtime.ensureVirtualScreen()
+        return sendJson(res, 200, { ok: true, status })
+      }
+      if (method === 'POST' && pathname === '/api/host-screen/config') {
+        const body = await readJson(req)
+        const status = await runtime.setHostScreenConfig(body)
+        return sendJson(res, 200, { ok: true, status })
+      }
       if (method === 'POST' && pathname === '/api/diagnostics') {
         const report = await runtime.runDiagnostics()
         return sendJson(res, 200, { ok: true, report })
@@ -249,6 +266,26 @@ export function createConsoleServer({ runtime, port = 0, logger = console } = {}
           return sendJson(res, 200, runtime.clearConnectPassword())
         }
         return sendJson(res, 200, runtime.setConnectPassword(body.password))
+      }
+      if (method === 'POST' && pathname === '/api/security/hermes-auth') {
+        const body = await readJson(req)
+        const result = await runtime.setHermesAuth({
+          username: body.username,
+          password: body.password,
+        })
+        return sendJson(res, 200, { ok: true, result, status: runtime.getStatus() })
+      }
+      if (method === 'GET' && pathname === '/api/account/hosts') {
+        const result = await runtime.syncAccountHosts()
+        return sendJson(res, 200, result)
+      }
+      const remoteMatch = pathname.match(/^\/api\/remotes\/(dsh|antigravity|codex|hermes)\/(bind|unbind)$/)
+      if (method === 'POST' && remoteMatch) {
+        const [, agentType, action] = remoteMatch
+        const result = action === 'unbind'
+          ? await runtime.unbindAgentRemote(agentType)
+          : await runtime.bindAgentRemote(agentType)
+        return sendJson(res, 200, result)
       }
       if (method === 'POST' && pathname === '/api/logs/clear') {
         runtime.logs = []

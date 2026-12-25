@@ -1,5 +1,9 @@
 node_modules/
 dist/
+.npm-cache/
+.electron-cache/
+.build-host-screen/
+.home/
 .env
 .DS_Store
 *.log

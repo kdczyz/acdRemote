@@ -187,6 +187,17 @@ textarea { resize: vertical; }
 .btn.full { width: 100%; padding: 10px 14px; font-size: 14px; }
 .btn.primary { background: var(--accent-brand); color: #fff; }
 .btn.primary:hover:not(:disabled) { background: var(--accent-brand-hover); }
+.btn.github {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #24292f;
+  color: #fff;
+}
+.btn.github:hover:not(:disabled) { background: #1b1f24; }
+.btn.github.disabled { opacity: 0.65; }
+.github-mark { flex: none; }
 .btn.ghost { background: #fff; border-color: var(--border); color: var(--ink-primary); }
 .btn.ghost:hover:not(:disabled) { background: var(--bg-subtle); }
 .btn.danger { background: var(--err-bg); border-color: #fecaca; color: var(--err); }
@@ -216,6 +227,45 @@ textarea { resize: vertical; }
 }
 .inline-alert.error { background: var(--err-bg); color: var(--err); border: 1px solid #fecaca; }
 .inline-alert.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid #a7f3d0; }
+
+.github-login-hint { line-height: 1.55; }
+.github-login-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid #cbdcff;
+  border-radius: var(--radius-sm);
+  background: #f5f8ff;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.github-login-status .link-btn { margin-left: auto; flex: none; }
+.github-spinner {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  border: 2px solid #c7d7fb;
+  border-top-color: var(--accent-brand);
+  border-radius: 50%;
+  animation: github-spin 0.8s linear infinite;
+}
+@keyframes github-spin { to { transform: rotate(360deg); } }
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
 
 /* Main App Shell */
 .app-shell {
@@ -392,6 +442,8 @@ textarea { resize: vertical; }
 }
 
 .agent-card { gap: 10px; }
+.agent-vs-actions { display: flex; gap: 8px; }
+.agent-vs-actions .btn { padding: 6px 10px; font-size: 12px; }
 .agent-top {
   display: flex;
   align-items: flex-start;
@@ -406,6 +458,54 @@ textarea { resize: vertical; }
   color: var(--ink-muted);
   border-top: 1px solid var(--border);
   padding-top: 8px;
+}
+
+.agent-remote {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+}
+.agent-remote-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.agent-remote-url {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.agent-remote-url code {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-remote-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.agent-remote-err {
+  color: var(--err);
+  font-size: 11px;
+  word-break: break-word;
+}
+.btn.mini {
+  padding: 3px 8px;
+  font-size: 11.5px;
 }
 
 .state-pill {
@@ -521,7 +621,33 @@ textarea { resize: vertical; }
   z-index: 40;
 }
 
+.desktop-onboarding {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 15px;
+  border: 1px solid #cbdcff;
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, #f5f8ff 0%, #ffffff 100%);
+}
+.desktop-onboarding .panel-title-row h3 { font-size: 14px; }
+.desktop-onboarding .muted { font-size: 12px; }
+.onboarding-points {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--ink-primary);
+  font-size: 12.5px;
+}
+.onboarding-points li::marker { color: var(--accent-brand); }
+.onboarding-toggle { padding-top: 2px; }
+.onboarding-toggle span { font-size: 12.5px; }
+.desktop-onboarding .inline-alert { font-size: 12px; }
+
 @media (max-width: 820px) {
+  .desktop-onboarding { padding: 12px; }
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
   .agents-grid { grid-template-columns: 1fr; }

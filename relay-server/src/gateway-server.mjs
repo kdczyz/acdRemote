@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { acceptKey, WebSocketConnection } from './ws.mjs'
-import { HubAccountStore, RESERVED_SLUGS } from './hub-accounts.mjs'
+import { HubAccountStore, RESERVED_SLUGS, VALID_AGENT_TYPES } from './hub-accounts.mjs'
 import { sendVerificationEmail } from './hub-smtp.mjs'
 import { renderAdminPage } from './hub-pages.mjs'
 import { renderPluginAuthError, renderPluginAuthPage } from './hub-auth-page.mjs'
@@ -204,6 +204,11 @@ function normalizeAgentLane(raw) {
   const v = String(raw || '').trim().toLowerCase()
   if (v === 'rt' || v === 'media' || v === 'bulk') return v
   return 'default'
+}
+
+function normalizeAgentType(raw) {
+  const v = String(raw || '').trim().toLowerCase()
+  return VALID_AGENT_TYPES.has(v) ? v : ''
 }
 
 export function isMediaWsRequest(headers = {}, pathname = '') {
@@ -622,12 +627,13 @@ class HostRoom {
     this.lastHostIp = ''
   }
 
-  addAgent(ws, { lane, protoVer, e2eMode, capabilities = [], ip = '' }) {
+  addAgent(ws, { lane, protoVer, e2eMode, capabilities = [], agentType = '', ip = '' }) {
     const now = Date.now()
     const wasOffline = this.allAgents.size === 0
     const record = {
       ws, lane, protoVer, e2eMode,
       capabilities: new Set(Array.isArray(capabilities) ? capabilities.map(String) : []),
+      agentType: normalizeAgentType(agentType),
       ip: String(ip || ''), connectedAt: now, lastActivityAt: now,
     }
     // 按泳道踢除旧僵尸连接：rt 与 bulk 双泳道并存互不干扰
@@ -692,8 +698,10 @@ class HostRoom {
   getStatsSnapshot(now = Date.now()) {
     const online = this.allAgents.size > 0
     const hostIps = new Set()
+    let agentType = ''
     for (const a of this.allAgents) {
       if (a.ip) hostIps.add(a.ip)
+      if (!agentType && a.agentType) agentType = a.agentType
     }
     const clientIps = new Set()
     for (const c of this.clients.values()) {
@@ -702,6 +710,7 @@ class HostRoom {
     return {
       online,
       agentConns: this.allAgents.size,
+      agentType,
       hostDeviceCount: online ? Math.max(1, hostIps.size) : 0,
       clientDeviceCount: this.clients.size,
       activeHostIps: [...hostIps],
@@ -1463,6 +1472,7 @@ export function createGatewayServer({
   adminHost = host,
   adminPort = null,
   adminMaxFailures = 5,
+  maxHostsPerAccount = 50,
   dataDir = join(homedir(), '.dsh-gateway-hub'),
   publicUrl = '',
   clientUrlTemplate = '',
@@ -1511,6 +1521,7 @@ export function createGatewayServer({
     turnstileVerifier,
     adminPassword,
     adminMaxFailures,
+    maxHostsPerAccount,
     sessionSecret,
     accountTicketSecret,
     sendMail: resolvedSendMail,
@@ -1733,6 +1744,7 @@ export function createGatewayServer({
       const link = getHostLink(h.hostId)
       return {
         ...h,
+        agentType: stats.agentType || h.agentType || '',
         online: Boolean(stats.online),
         agentConns: stats.agentConns,
         clientDeviceCount: stats.clientDeviceCount,
@@ -1776,12 +1788,16 @@ export function createGatewayServer({
       }
       const email = String(url.searchParams.get('email') || '').trim()
       const appFlow = url.searchParams.get('app') === '1'
-      const purpose = url.searchParams.get('purpose') === 'bind' ? 'bind' : (appFlow ? 'login' : 'bind')
+      const rawPurpose = String(url.searchParams.get('purpose') || '').trim().toLowerCase()
+      const purpose = rawPurpose === 'session'
+        ? 'session'
+        : (rawPurpose === 'bind' ? 'bind' : (appFlow ? 'login' : 'bind'))
       const deviceKey = String(url.searchParams.get('deviceKey') || '').trim()
       const deviceLabel = String(url.searchParams.get('deviceLabel') || '').trim()
+      const agentType = normalizeAgentType(url.searchParams.get('agentType') || '')
       const returnUrlRaw = String(url.searchParams.get('returnUrl') || '').trim()
       const returnUrl = isAllowedPluginReturnUrl(returnUrlRaw) ? returnUrlRaw : ''
-      const state = accountStore.createGithubState({ email, purpose, remoteIp, app: appFlow, deviceKey, deviceLabel, returnUrl })
+      const state = accountStore.createGithubState({ email, purpose, remoteIp, app: appFlow, deviceKey, deviceLabel, agentType, returnUrl })
       const callback = String(githubCallbackUrl || '').trim()
         || `${String(effectivePublicUrl || '').replace(/\/+$/, '')}/auth/github/callback`
       const authUrl = new URL('https://github.com/login/oauth/authorize')
@@ -1841,6 +1857,21 @@ export function createGatewayServer({
 </script></body></html>`
         return sendHtml(res, 200, doneHtml, { ...headers, 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' })
       }
+      // 桌面客户端会话登录（purpose=session）：不提前分配 remote，回传一次性票据供客户端换取 dsh_hub_user 会话 Cookie，
+      // 随后由客户端根据实际在线的 Agent 按需调用 /api/account/hosts/enroll。
+      if (stateRec.purpose === 'session' && stateRec.returnUrl && isAllowedPluginReturnUrl(stateRec.returnUrl)) {
+        const ticket = issuePluginGithubTicket({
+          sessionOnly: true,
+          email: result.user.email,
+          slug: result.user.slug,
+          userCookieToken: accountStore.issueUserCookieToken(result.user.email),
+        })
+        const sep = stateRec.returnUrl.includes('?') ? '&' : '?'
+        const dest = `${stateRec.returnUrl}${sep}dsh_github_ticket=${encodeURIComponent(ticket)}`
+        res.writeHead(302, { location: dest, 'cache-control': 'no-store', ...headers })
+        res.end()
+        return true
+      }
       // 插件 WebView 流程（purpose=bind）：注册设备、签发 agentSecret，生成一次性凭据票据回跳插件页面。
       if (stateRec.purpose === 'bind' && stateRec.returnUrl && isAllowedPluginReturnUrl(stateRec.returnUrl)) {
         let enroll = null
@@ -1849,6 +1880,7 @@ export function createGatewayServer({
             email: result.user.email,
             deviceKey: stateRec.deviceKey || '',
             deviceLabel: stateRec.deviceLabel || '',
+            agentType: stateRec.agentType || '',
             isHostOnline: (hid) => Boolean(getRoom(hid)?.allAgents?.size),
             reqOrigin: origin,
           })
@@ -1860,6 +1892,7 @@ export function createGatewayServer({
           secret: enroll?.ok ? enroll.agentSecret : (result.user.agentSecret || ''),
           publicUrl: enroll?.ok && enroll.host ? buildEntryUrl(enroll.hostId, origin) : (result.user.publicUrl || ''),
           deviceLabel: stateRec.deviceLabel || result.user.deviceLabel || '',
+          agentType: stateRec.agentType || enroll?.host?.agentType || '',
         })
         const sep = stateRec.returnUrl.includes('?') ? '&' : '?'
         const dest = `${stateRec.returnUrl}${sep}dsh_github_ticket=${encodeURIComponent(ticket)}`
@@ -1881,6 +1914,23 @@ export function createGatewayServer({
       if (!payload || !payload.email) {
         return sendJson(res, 401, { ok: false, error: 'plugin_ticket_invalid', message: '登录票据无效或已过期，请重新授权' }), true
       }
+      if (payload.sessionOnly) {
+        const secureAttr = isHttpsRequest(req) ? '; Secure' : ''
+        const cookieToken = payload.userCookieToken || accountStore.issueUserCookieToken(payload.email)
+        sendJson(res, 200, {
+          ok: true,
+          sessionOnly: true,
+          email: payload.email,
+          slug: payload.slug,
+          gatewayUrl: publicUrl || origin,
+          hosts: describeHosts(payload.email, effectivePublicUrl),
+          ...(accountTicketSecret ? { accountTicketSecret } : {}),
+        }, {
+          'cache-control': 'no-store',
+          'set-cookie': `${USER_COOKIE_NAME}=${cookieToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secureAttr}`,
+        })
+        return true
+      }
       if (!payload.secret) {
         return sendJson(res, 409, { ok: false, error: 'plugin_password_setup_required', message: '该账号尚未设置中转密码，请先设置后再绑定' }), true
       }
@@ -1892,6 +1942,7 @@ export function createGatewayServer({
         secret: payload.secret,
         publicUrl: payload.publicUrl,
         deviceLabel: payload.deviceLabel,
+        ...(payload.agentType ? { agentType: payload.agentType } : {}),
         gatewayUrl: publicUrl || origin,
         ...(accountTicketSecret ? { accountTicketSecret } : {}),
       }, { 'cache-control': 'no-store' })
@@ -2186,6 +2237,7 @@ export function createGatewayServer({
             email: r.user.email,
             deviceKey: body.deviceKey,
             deviceLabel: body.deviceLabel,
+            agentType: body.agentType,
             isHostOnline: (hid) => (rooms.get(hid)?.allAgents?.size || 0) > 0,
             reqOrigin: effectivePublicUrl,
           })
@@ -2200,6 +2252,7 @@ export function createGatewayServer({
             agentSecretIssued: true,
             publicUrl: enrolled.host.publicUrl,
             deviceLabel: enrolled.host.label,
+            agentType: enrolled.host.agentType || '',
             deviceCreated: enrolled.created,
           })
         }
@@ -2241,16 +2294,20 @@ export function createGatewayServer({
       if (!appKeyValid(req)) return appAuthDenied(), true
       let body
       try { body = await readJsonBody(req) } catch { return sendJson(res, 400, { ok: false, error: 'invalid_json', message: '请求格式错误' }), true }
+      const registerDevice = body.registerDevice === true
       const r = await accountStore.register({
         email: body.email, code: body.code, password: body.password, confirmPassword: body.confirmPassword,
+        deviceKey: body.deviceKey, deviceLabel: body.deviceLabel, agentType: body.agentType,
+        createDefaultHost: registerDevice,
         skipTurnstile: true, rotateAgentSecret: false, remoteIp, reqOrigin: origin,
       })
       if (r.ok && r.user?.email) {
-        if (body.registerDevice === true) {
+        if (registerDevice && !r.user.agentSecret) {
           const enrolled = accountStore.enrollDeviceHost({
             email: r.user.email,
             deviceKey: body.deviceKey,
             deviceLabel: body.deviceLabel,
+            agentType: body.agentType,
             isHostOnline: (hid) => (rooms.get(hid)?.allAgents?.size || 0) > 0,
             reqOrigin: effectivePublicUrl,
           })
@@ -2261,11 +2318,15 @@ export function createGatewayServer({
               agentSecretIssued: true,
               publicUrl: enrolled.host.publicUrl,
               deviceLabel: enrolled.host.label,
+              agentType: enrolled.host.agentType || '',
               deviceCreated: enrolled.created,
             })
           }
         }
         r.user.hosts = describeHosts(r.user.email, effectivePublicUrl)
+        if (r.user.agentSecret && accountTicketSecret) {
+          r.accountTicketSecret = accountTicketSecret
+        }
       }
       sendJson(res, r.status || (r.ok ? 201 : 400), r,
         r.ok && r.user?.email ? { 'set-cookie': userCookieHeader(r.user.email, req) } : {})
@@ -2317,9 +2378,11 @@ export function createGatewayServer({
         return true
       }
       if (method === 'GET') {
+        const user = accountStore.getUserByEmail(email)
         sendJson(res, 200, {
           ok: true,
           email,
+          slug: user?.slug || '',
           hosts: describeHosts(email, effectivePublicUrl),
           gatewayUrl: effectivePublicUrl,
         })
@@ -2330,16 +2393,64 @@ export function createGatewayServer({
         try { body = await readJsonBody(req) } catch { return sendJson(res, 400, { ok: false, error: 'invalid_json', message: '请求格式错误' }), true }
         const r = accountStore.createHost({
           email,
-          label: body.label,
+          label: body.label || body.deviceLabel,
+          deviceKey: body.deviceKey,
+          agentType: body.agentType,
           reqOrigin: effectivePublicUrl,
         })
         if (r.ok) {
           r.host = { ...r.host, online: false, agentConns: 0, entryUrl: buildEntryUrl(r.host.hostId, effectivePublicUrl) }
+          if (accountTicketSecret) r.accountTicketSecret = accountTicketSecret
         }
         sendJson(res, r.status || (r.ok ? 201 : 400), r)
         return true
       }
       sendJson(res, 405, { ok: false, error: 'method_not_allowed' })
+      return true
+    }
+
+    // 幂等按 Agent / deviceKey 登记节点（供已登录会话在 Agent 上线时动态分配 remoteN）
+    if (method === 'POST' && pathname === '/api/account/hosts/enroll') {
+      const email = currentUserEmail(req)
+      if (!email) {
+        sendJson(res, 401, { ok: false, error: 'account_session_required', message: '请先登录账号' })
+        return true
+      }
+      let body
+      try { body = await readJsonBody(req) } catch { return sendJson(res, 400, { ok: false, error: 'invalid_json', message: '请求格式错误' }), true }
+      const r = accountStore.enrollDeviceHost({
+        email,
+        deviceKey: body.deviceKey,
+        deviceLabel: body.deviceLabel || body.label,
+        agentType: body.agentType,
+        isHostOnline: (hid) => (rooms.get(hid)?.allAgents?.size || 0) > 0,
+        reqOrigin: effectivePublicUrl,
+      })
+      if (r.ok) {
+        if (r.rotated) rooms.get(r.hostId)?.kickAll('host secret rotated')
+        r.host = { ...r.host, online: false, agentConns: 0, entryUrl: buildEntryUrl(r.host.hostId, effectivePublicUrl) }
+        if (accountTicketSecret) r.accountTicketSecret = accountTicketSecret
+      }
+      sendJson(res, r.status || (r.ok ? 200 : 400), r)
+      return true
+    }
+
+    // 允许账号删除名下任意已分配设备/Agent 槽位（含最后一台与 remote1）
+    if (method === 'POST' && pathname === '/api/account/hosts/delete') {
+      const email = currentUserEmail(req)
+      if (!email) {
+        sendJson(res, 401, { ok: false, error: 'account_session_required', message: '请先登录账号' })
+        return true
+      }
+      let body
+      try { body = await readJsonBody(req) } catch { return sendJson(res, 400, { ok: false, error: 'invalid_json', message: '请求格式错误' }), true }
+      const r = accountStore.deleteHost({ email, hostId: body.hostId, reqOrigin: effectivePublicUrl })
+      if (r.ok) {
+        rooms.get(r.hostId)?.kickAll('host deleted')
+        hostLinks.delete(r.hostId)
+        r.hosts = describeHosts(email, effectivePublicUrl)
+      }
+      sendJson(res, r.status || (r.ok ? 200 : 400), r)
       return true
     }
 
@@ -2789,14 +2900,15 @@ export function createGatewayServer({
       const protoVer = Number(req.headers['x-agent-proto'] || 1) >= 2 ? 2 : 1
       const capabilities = String(req.headers['x-agent-capabilities'] || '')
         .split(',').map((item) => item.trim()).filter(Boolean)
+      const agentType = normalizeAgentType(req.headers['x-agent-type'] || '')
       const rawE2e = String(req.headers['x-agent-e2e'] || req.headers['x-dsh-e2e-mode'] || '').toLowerCase()
       const e2eMode = rawE2e === 'strict' ? 'strict' : 'optional'
       const agentWs = acceptUpgradeWithExtraHeaders(req, socket, head, { maxPayload: 64 * 1024 * 1024 })
       if (!agentWs) return
       const room = getRoom(hostId)
       const hostIp = extractClientIp(req, trustedProxySet)
-      room.addAgent(agentWs, { lane, protoVer, e2eMode, capabilities, ip: hostIp })
-      logger?.info?.(`dsh-gateway-hub: agent connected host=${hostId} lane=${lane} proto=v${protoVer} e2e=${e2eMode} ip=${hostIp}`)
+      room.addAgent(agentWs, { lane, protoVer, e2eMode, capabilities, agentType, ip: hostIp })
+      logger?.info?.(`dsh-gateway-hub: agent connected host=${hostId} lane=${lane} type=${agentType || 'unknown'} proto=v${protoVer} e2e=${e2eMode} ip=${hostIp}`)
       return
     }
 
@@ -2931,6 +3043,7 @@ if (isMain) {
     ? null
     : Number(rawAdminPort || 44693)
   const adminMaxFailures = Math.max(1, Number(process.env.DSH_ADMIN_MAX_FAILURES || 5))
+  const maxHostsPerAccount = Math.max(1, Math.min(999, Number(process.env.DSH_MAX_HOSTS_PER_ACCOUNT || 50)))
   const dataDir = process.env.DSH_GATEWAY_DATA_DIR || join(homedir(), '.dsh-gateway-hub')
   const publicUrl = process.env.DSH_GATEWAY_PUBLIC_URL || ''
   const clientUrlTemplate = process.env.DSH_GATEWAY_CLIENT_URL || ''
@@ -3004,6 +3117,7 @@ if (isMain) {
     adminPassword,
     sessionSecret,
     accountTicketSecret,
+    maxHostsPerAccount,
     appLoginKey,
     appLoginMaxFailures,
     sendCodeLimits,

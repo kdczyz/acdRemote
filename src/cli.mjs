@@ -46,7 +46,7 @@ async function main() {
       password: args.password,
       deviceName: args['device-name'] || os.hostname(),
     })
-    console.log(`已登录并登记设备: ${id.hostId} (${id.gatewayUrl})`)
+    console.log(`已登录账号: ${id.email || id.slug || '(ok)'} (${id.gatewayUrl}) — 启动 up 后将按在线 Agent 自动分配 remote`)
     return
   }
 
@@ -57,7 +57,7 @@ async function main() {
       cookie: args.cookie,
       deviceName: args['device-name'] || os.hostname(),
     })
-    console.log(`已通过 Cookie 登记设备: ${id.hostId} (${id.gatewayUrl})`)
+    console.log(`已导入账号会话: ${id.email || id.slug || '(ok)'} (${id.gatewayUrl}) — 启动 up 后将按在线 Agent 自动分配 remote`)
     return
   }
 
@@ -74,6 +74,36 @@ async function main() {
     return
   }
 
+  if (cmd === 'hermes-auth') {
+    const runtime = new AcdRemoteRuntime({ homeDir })
+    if (args['hermes-home']) {
+      await runtime.updateSettings({ hermesHome: String(args['hermes-home']) })
+    }
+    const res = await runtime.setHermesAuth({
+      username: args.username || 'admin',
+      password: args.password,
+    })
+    console.log(`已写入 Hermes 账号密码认证配置 (scrypt): 用户名=${res.username} (${res.hermesHome})`)
+    return
+  }
+
+  if (cmd === 'remotes') {
+    const runtime = new AcdRemoteRuntime({ homeDir })
+    const status = runtime.getStatus()
+    console.log(JSON.stringify(status.relay?.remotes || {}, null, 2))
+    return
+  }
+
+  if (cmd === 'bind' || cmd === 'unbind') {
+    const agentType = args._[1]
+    const runtime = new AcdRemoteRuntime({ homeDir })
+    const result = cmd === 'unbind'
+      ? await runtime.unbindAgentRemote(agentType)
+      : await runtime.bindAgentRemote(agentType)
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+
   if (cmd === 'up') {
     const runtime = new AcdRemoteRuntime({
       homeDir,
@@ -82,8 +112,16 @@ async function main() {
       logger: console,
     })
     const status = await runtime.start()
-    console.log(`[acdRemote] 运行中 hostId=${status.account.hostId || '(未登录)'} local=127.0.0.1:${status.localPort} lanPort=${status.relay.lanPort}`)
-    console.log(`[acdRemote] 能力: DSH=${status.agents.dsh.available} Antigravity=${status.agents.antigravity.available} Codex=${status.agents.codex.available}`)
+    const summary = status.relay?.mode === 'multi'
+      ? `mode=multi active=${status.relay.activeCount} assigned=${status.relay.assignedCount}`
+      : `hostId=${status.account.hostId || '(未登录)'}`
+    console.log(`[acdRemote] 运行中 ${summary} local=127.0.0.1:${status.localPort}`)
+    const remotes = status.relay?.remotes || {}
+    for (const [type, r] of Object.entries(remotes)) {
+      if (r.assigned || r.online) {
+        console.log(`[acdRemote]   ${type}: online=${r.online} hostId=${r.hostId || '(待分配)'} state=${r.state}`)
+      }
+    }
     const stop = async () => {
       await runtime.stop()
       process.exit(0)
@@ -101,13 +139,17 @@ async function main() {
   }
 
   console.log([
-    'acdRemote CLI — DSH + Antigravity + Codex 三端聚合中继',
+    'acdRemote CLI — DSH + Antigravity + Codex + Hermes 四端聚合中继',
     '',
     '用法:',
     '  node acd-remote.mjs [--open] [--console-port 44697]          启动桌面控制台 + 聚合中继',
     '  node src/cli.mjs login --email <email> --password <pwd> [--device-name "My PC"]',
     '  node src/cli.mjs import-cookie --cookie "dsh_hub_user=..."',
+    '  node src/cli.mjs remotes',
+    '  node src/cli.mjs bind <dsh|antigravity|codex|hermes>',
+    '  node src/cli.mjs unbind <dsh|antigravity|codex|hermes>',
     '  node src/cli.mjs configure --gateway-url <url> --host-id <id> --secret <secret>',
+    '  node src/cli.mjs hermes-auth --username <user> --password <pwd> [--hermes-home ~/.hermes]',
     '  node src/cli.mjs up [--home ~/.acd-remote] [--local-port 44698] [--lan-port 0]',
     '  node src/cli.mjs status',
   ].join('\n'))

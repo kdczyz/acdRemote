@@ -216,15 +216,50 @@ test('console server enforces loopback Host/Origin, auth token, and serves unifi
     const cap = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     assert.equal(cap.ok, true)
     assert.equal(cap.platform, process.platform)
+    assert.equal(cap.screens?.hostScreen, true)
+    assert.equal(cap.screens?.hostScreenEnabled, false)
+    assert.equal(cap.screens?.virtualScreen, true)
+    assert.equal(cap.hermes?.authMode, 'basic')
 
-    // Diagnostics endpoint returns 4 checks
+    // The host-screen interface is routed to acdRemote's built-in service instead of DSH.
+    const hostScreenEnv = { v: 1, m: 'GET', p: '/botmode/api/host-screen/state', h: {} }
+    const hostScreenSealed = sealFrame({
+      key: keys.c2s,
+      sid: sidBytes,
+      seq: 1,
+      type: FRAME_DATA,
+      plaintext: Buffer.from(JSON.stringify(hostScreenEnv)),
+      aadExtra: frameAadExtra('c2s', hs.tunnelId),
+    })
+    const hostScreenRes = await fetch(`${proxyBase}/__dsh/e2e`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream', 'x-dsh-e2e-sid': bindData.sid, origin: proxyBase },
+      body: encodeLengthPrefixed(hostScreenSealed),
+    })
+    assert.equal(hostScreenRes.status, 200)
+    const hostScreenDecoder = new FrameDecoder()
+    let hostScreenMeta = null
+    const hostScreenChunks = []
+    for (const f of hostScreenDecoder.push(Buffer.from(await hostScreenRes.arrayBuffer()))) {
+      const opened = openFrame({ key: keys.s2c, sid: sidBytes, frame: f, aadExtra: frameAadExtra('s2c', hs.tunnelId) })
+      if (opened.type === FRAME_CONTROL) hostScreenMeta = JSON.parse(opened.plaintext.toString('utf8'))
+      else if (opened.type === FRAME_DATA) hostScreenChunks.push(opened.plaintext)
+      else if (opened.type === FRAME_CLOSE) break
+    }
+    assert.equal(hostScreenMeta?.s, 200)
+    const hostScreenState = JSON.parse(Buffer.concat(hostScreenChunks).toString('utf8'))
+    assert.equal(hostScreenState.enabled, false)
+    assert.equal(hostScreenState.ok, true)
+
+    // Diagnostics endpoint returns 5 checks (DSH, Antigravity, Codex, Hermes, Relay)
     const diagRes = await fetch(`${bound.bareUrl}/api/diagnostics`, {
       method: 'POST',
       headers: { 'x-acd-token': consoleSrv.token },
     })
     assert.equal(diagRes.status, 200)
     const diagJson = await diagRes.json()
-    assert.equal(diagJson.report.checks.length, 4)
+    assert.equal(diagJson.report.checks.length, 5)
+    assert.ok(diagJson.report.checks.some((c) => c.id === 'hermes'))
 
     // Clear password & stop
     const clrRes = await fetch(`${bound.bareUrl}/api/security/password`, {

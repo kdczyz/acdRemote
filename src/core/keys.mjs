@@ -15,13 +15,19 @@ const ROTATE_HOURS = 12
 const GRACE_MINUTES = 60
 
 export class KeyRing {
-  constructor({ statePath, logger, rotateHours = ROTATE_HOURS, graceMinutes = GRACE_MINUTES, relayRotateHours = 0 }) {
+  constructor({ statePath, logger, rotateHours = ROTATE_HOURS, graceMinutes = GRACE_MINUTES, relayRotateHours = 0, tunnelId = null, readLegacyIdentity = true }) {
     this.statePath = statePath
     this.logger = logger
     this.rotateHours = rotateHours
     this.graceMinutes = graceMinutes
     this.relayRotateHours = relayRotateHours
+    this.readLegacyIdentity = Boolean(readLegacyIdentity)
+    this.pinnedTunnelId = (typeof tunnelId === 'string' && tunnelId.trim().length >= 2) ? tunnelId.trim() : null
     this.state = this.#load()
+    if (this.pinnedTunnelId && this.state.tunnelId !== this.pinnedTunnelId) {
+      this.state.tunnelId = this.pinnedTunnelId
+      this.save()
+    }
     this.stateMtimeMs = this.#stateMtime()
   }
 
@@ -67,12 +73,14 @@ export class KeyRing {
   }
 
   #initialTunnelId() {
+    if (this.pinnedTunnelId) return this.pinnedTunnelId
     const gwId = this.#readGatewayHostId()
     if (gwId) return gwId
     return `t${randomBytes(8).toString('hex')}`
   }
 
   #readGatewayHostId() {
+    if (!this.readLegacyIdentity) return null
     try {
       const gwPath = join(dirname(this.statePath), 'gateway-identity.json')
       if (!existsSync(gwPath)) return null
@@ -86,13 +94,15 @@ export class KeyRing {
 
   /**
    * 当前网关的唯一隧道隔离 ID：
+   * - 多 Agent 模式下严格锚定到显式传入的 pinnedTunnelId（每个 Agent 各自 1:1 绑定）；
    * - Worker 固定中转模式下自动锚定到 gateway-identity.json 的 hostId（与 Cloudflare DO 1:1 绑定）；
    * - 临时隧道模式下使用本机 keyring.json 持久化的独立 tunnelId。
    */
   get tunnelId() {
+    if (this.pinnedTunnelId) return this.pinnedTunnelId
     const gwId = this.#readGatewayHostId()
     if (gwId) return gwId
-    if (typeof this.state.tunnelId === 'string' && this.state.tunnelId.length >= 8) {
+    if (typeof this.state.tunnelId === 'string' && this.state.tunnelId.length >= 2) {
       return this.state.tunnelId
     }
     return this.identity.kid
@@ -114,10 +124,13 @@ export class KeyRing {
    */
   adoptTunnelId(nextTunnelId = null) {
     const next = String(nextTunnelId ?? '').trim()
-    if (!next || next.length < 8) return false
-    if (this.state.tunnelId === next) return false
+    if (!next || next.length < 2) return false
+    if (this.state.tunnelId === next && (!this.pinnedTunnelId || this.pinnedTunnelId === next)) return false
     const previous = this.state.tunnelId
     this.state.tunnelId = next
+    if (this.pinnedTunnelId !== null || !this.readLegacyIdentity) {
+      this.pinnedTunnelId = next
+    }
     this.save()
     this.logger?.info?.('tunnel id migrated to account host id', { previous, next })
     return true
