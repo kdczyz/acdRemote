@@ -353,13 +353,14 @@ export function candidateCodexBinaries(homeDir, platform) {
   const envBin = String(process.env.QUAY_CODEX_BIN || '').trim()
   const out = []
   if (envBin) out.push(envBin)
+  const p = platform === 'win32' ? path.win32 : path.posix
   if (platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local')
-    const appData = process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming')
+    const localAppData = process.env.LOCALAPPDATA || p.join(homeDir, 'AppData', 'Local')
+    const appData = process.env.APPDATA || p.join(homeDir, 'AppData', 'Roaming')
     out.push(
-      path.join(localAppData, 'Programs', 'ChatGPT', 'resources', 'codex.exe'),
-      path.join(homeDir, '.local', 'bin', 'codex.exe'),
-      path.join(appData, 'npm', 'codex.cmd'),
+      p.join(localAppData, 'Programs', 'ChatGPT', 'resources', 'codex.exe'),
+      p.join(homeDir, '.local', 'bin', 'codex.exe'),
+      p.join(appData, 'npm', 'codex.cmd'),
       'codex.exe',
       'codex',
     )
@@ -369,7 +370,7 @@ export function candidateCodexBinaries(homeDir, platform) {
     out.push(
       // 新版 ChatGPT/Codex 桌面端把 CLI 打包为独立的 CodexCLI.app。
       '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
-      path.join(homeDir, 'Applications', 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'CodexCLI.app', 'Contents', 'MacOS', 'codex'),
+      p.join(homeDir, 'Applications', 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'CodexCLI.app', 'Contents', 'MacOS', 'codex'),
       '/Applications/ChatGPT.app/Contents/Resources/codex',
       '/Applications/Codex.app/Contents/Resources/codex',
       '/opt/homebrew/bin/codex',
@@ -384,8 +385,8 @@ export function candidateCodexBinaries(homeDir, platform) {
     )
   }
   out.push(
-    path.join(homeDir, '.local', 'bin', 'codex'),
-    path.join(homeDir, '.npm-global', 'bin', 'codex'),
+    p.join(homeDir, '.local', 'bin', 'codex'),
+    p.join(homeDir, '.npm-global', 'bin', 'codex'),
     'codex',
   )
   return out

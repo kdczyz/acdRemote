@@ -28,16 +28,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macOS-arm64
-            os: macos-latest
+          - label: macOS-arm64-x64
+            os: macos-15
             platform: mac
-            arch: arm64
-            artifact: acdRemote-mac-arm64
-          - label: macOS-x64
-            os: macos-latest
-            platform: mac
-            arch: x64
-            artifact: acdRemote-mac-x64
+            arch: arm64-x64
+            artifact: acdRemote-mac
           - label: Windows-x64
             os: windows-latest
             platform: win
@@ -65,7 +60,7 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build macOS (${{ matrix.arch }})
+      - name: Build macOS (arm64 + x64)
         if: matrix.platform == 'mac'
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -78,9 +73,11 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -n "$CSC_LINK" ]; then
-            npx electron-builder --mac dmg zip --${{ matrix.arch }} --publish never
+            npx electron-builder --mac dmg zip --arm64 --publish never
+            npx electron-builder --mac dmg zip --x64 --publish never
           else
-            npx electron-builder --mac dmg zip --${{ matrix.arch }} --publish never -c.mac.identity=- -c.mac.notarize=false
+            npx electron-builder --mac dmg zip --arm64 --publish never -c.mac.identity=- -c.mac.notarize=false
+            npx electron-builder --mac dmg zip --x64 --publish never -c.mac.identity=- -c.mac.notarize=false
           fi
 
       - name: Build Windows (${{ matrix.arch }})
