@@ -7,8 +7,9 @@ import { test } from 'node:test'
 
 import { candidateCodexBinaries, createAgentBridge, parseCodexProcessTable } from '../src/core/agent-bridge.mjs'
 
-function makeTmpDir(prefix = 'acd-codex-bridge-') {
-  return mkdtempSync(path.join(os.tmpdir(), prefix))
+function makeTmpDir(prefix = 'acd-cdx-') {
+  const base = process.platform !== 'win32' && existsSync('/tmp') ? '/tmp' : os.tmpdir()
+  return mkdtempSync(path.join(base, prefix))
 }
 
 test('Codex discovery includes the new ChatGPT CodexCLI.app bundle path', () => {
